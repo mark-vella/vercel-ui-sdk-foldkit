@@ -7,6 +7,7 @@ import {
   focusables,
   hasBoolean,
   ids,
+  isReadOnly,
   isRtl,
   isUnreachable,
   roleOf,
@@ -31,6 +32,7 @@ import {
   orientationOf,
   popupOf,
   requireName,
+  triggerOf,
   type PatternContext,
 } from "./pattern-context"
 import { isDisabledElement } from "../foundation/forms/form"
@@ -85,13 +87,16 @@ async function listbox(context: PatternContext) {
   }
   const composite: Composite = {
     container: box,
-    items: () =>
-      withRole(box, ["option"]).filter((option) => !isUnreachable(option)),
+    items: () => withRole(box, ["option"]),
     noun: "option",
     source: "listbox",
   }
   const arrows = arrowsFor(orientationOf(context, box), isRtl(box))
-  checkTabStop(context, composite)
+  // A combobox's popup is reached from the combobox, which is the tab stop,
+  // and choosing an option there closes it.
+  const owner = triggerOf(box)
+  const popup = !!owner && roleOf(owner) === "combobox"
+  checkTabStop(context, composite, !popup)
   if (options.length < 2) {
     return
   }
@@ -103,7 +108,7 @@ async function listbox(context: PatternContext) {
   })
   const readOnly =
     box.getAttribute("aria-readonly") === "true" || isDisabledElement(box)
-  if (!readOnly) {
+  if (!readOnly && (multiple || !popup)) {
     await checkSpaceSelects(context, composite, arrows, multiple)
   }
   await checkTypeahead(context, composite, arrows)
@@ -311,10 +316,29 @@ async function radioGroup(context: PatternContext) {
     return
   }
   const start = await enter(context, composite)
+  // A read-only group moves focus and keeps the radio it has checked.
+  const readOnly = isReadOnly(group)
+  let held: Element | undefined = checked[0]
+  const kept = (key: string, radio: Element) => {
+    if (isChecked(radio) && radio !== checked[0]) {
+      context.problem(
+        radio,
+        `${key} checked it, but the group's aria-readonly="true" says it can't change (ARIA: aria-readonly).`
+      )
+    } else if (held && !isChecked(held)) {
+      context.problem(
+        held,
+        `${key} unchecked it, but the group's aria-readonly="true" says it can't change (ARIA: aria-readonly).`
+      )
+      held = undefined
+    }
+  }
   // Space checks a focused radio that isn't checked, which can't be undone.
   if (start && !isChecked(start) && !isDisabledElement(start)) {
     await context.press("Space")
-    if (!isChecked(start)) {
+    if (readOnly) {
+      kept("Space", start)
+    } else if (!isChecked(start)) {
       context.problem(
         start,
         "Space should check the focused radio (APG radio group)."
@@ -332,7 +356,9 @@ async function radioGroup(context: PatternContext) {
     wraps: true,
     homeEnd: false,
     onMove: (key, radio) => {
-      if (!isChecked(radio) && !isDisabledElement(radio)) {
+      if (readOnly) {
+        kept(key, radio)
+      } else if (!isChecked(radio) && !isDisabledElement(radio)) {
         context.problem(
           radio,
           `${key} should check the radio it moves to (APG radio group).`
@@ -529,8 +555,7 @@ async function tree(context: PatternContext) {
   }
   const composite: Composite = {
     container: box,
-    items: () =>
-      withRole(box, ["treeitem"]).filter((item) => !isUnreachable(item)),
+    items: () => withRole(box, ["treeitem"]),
     noun: "item",
     source: "tree view",
   }

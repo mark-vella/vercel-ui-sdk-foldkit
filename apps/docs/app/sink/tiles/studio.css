@@ -547,6 +547,8 @@
 .st-emoji-cell {
   display: grid;
   place-items: center;
+  justify-self: center;
+  width: 31px;
   height: 31px;
   padding: 0;
   border: 0;
@@ -935,6 +937,8 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  user-select: none;
+  -webkit-user-select: none;
   align-self: stretch;
   justify-self: stretch;
   min-width: 0;
@@ -1140,7 +1144,7 @@
   background: var(--tile-surface);
   box-shadow:
     0 0 0 1px color-mix(in oklab, var(--tile-ink) 7%, transparent),
-    0 18px 40px -22px oklch(0.3 0.08 250 / 0.5);
+    var(--tile-shadow);
 }
 
 .st-chat-head {

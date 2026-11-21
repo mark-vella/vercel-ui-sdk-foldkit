@@ -138,8 +138,9 @@ const budgets = {
   "collapsible.toggle": {
     measures: "Work done by opening one of a long list of collapsibles.",
     why: "Each collapsible is its own instance, so opening one must not reach the others, as a shared store or a document listener would.",
-    // Web components read back the opened collapsible's parts, 11 at any size.
-    counts: { compareDocumentPosition: 0, getAttribute: 12 },
+    // Web components read back the opened collapsible's parts, 21 at any size:
+    // once as it opens, and again as its panel mounts and the trigger points at it.
+    counts: { compareDocumentPosition: 0, getAttribute: 21 },
   },
   "toolbar.arrow-key": {
     measures: "Work done by 10 ArrowRight presses in a toolbar.",
@@ -296,6 +297,14 @@ const budgets = {
     why: "A modal open makes the page inert and locks its scroll, which restyles the page once. A layout read after those writes, or a CSS property registered on open, made the browser restyle it again in the same task, 3 to 4 times on a phone menu.",
     // The one the inert page and the scroll lock need.
     pageRestyles: 1,
+  },
+  "drawer.open": {
+    measures:
+      "Style recalculations and layouts that cover a drawer's whole content while it opens, for a drawer with many lines.",
+    why: "Each one grows with the content. The drawer read its direction before styling its host and measured the host before the top layer took it, so it styled the content twice and laid it out twice, three times each on a phone.",
+    // The content is styled once as it appears, and laid out once in the top layer.
+    contentRestyles: 1,
+    contentLayouts: 1,
   },
   "popup.reopen": {
     measures:

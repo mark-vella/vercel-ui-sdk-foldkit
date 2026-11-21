@@ -150,6 +150,23 @@ test.describe("keyboard in the list", () => {
     await expect(trigger(page)).toContainText("Pick a fruit")
   })
 
+  test("an ancestor hears Escape already handled", async ({ page }) => {
+    await page.evaluate(() => {
+      document.body.addEventListener("keydown", (event) => {
+        ;(window as unknown as { __escapeSeen?: boolean }).__escapeSeen =
+          event.defaultPrevented
+      })
+    })
+    await openWithKeyboard(page)
+    await page.keyboard.press("Escape")
+    await expect(listbox(page)).toBeHidden()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __escapeSeen?: boolean }).__escapeSeen
+      )
+    ).toBe(true)
+  })
+
   test("the chosen item is selected when the list opens again, and takes focus", async ({
     page,
   }) => {
@@ -380,6 +397,26 @@ test.describe("forms", () => {
     await open("select", { value: "banana" })
     await page.getByRole("button", { name: "Submit" }).click()
     await expect(page.getByRole("status", { name: "Submitted" })).toHaveText(
+      "fruit=banana"
+    )
+  })
+
+  test("Enter in the form's one text field submits it, with no submit button", async ({
+    page,
+    open,
+  }) => {
+    await open("select", { value: "banana" })
+    await page
+      .getByRole("button", { name: "Submit" })
+      .evaluate((button: HTMLButtonElement) => {
+        button.form!.insertAdjacentHTML(
+          "beforeend",
+          `<input aria-label="Note" name="note">`
+        )
+        button.remove()
+      })
+    await page.getByRole("textbox", { name: "Note" }).press("Enter")
+    await expect(page.getByRole("status", { name: "Submitted" })).toContainText(
       "fruit=banana"
     )
   })

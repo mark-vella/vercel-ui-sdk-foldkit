@@ -1,5 +1,7 @@
+import { afterBind } from "../../foundation/kernel/after-bind"
 import {
   claimInvalidFocus,
+  componentFlagOf,
   fieldControlId,
   formInternals,
   invalidFocusClaimed,
@@ -22,6 +24,7 @@ import {
   bindFoundControl,
   controlAttrs,
   dataAttrs,
+  descriptionId,
   errorShown,
   errorState,
   fieldState,
@@ -157,6 +160,22 @@ function fieldApiBody(
     return false
   }
 
+  // The first error that shows takes `${id}-error`, which the control points
+  // at before binding; parts are made in render order, so server and
+  // hydration agree. An error in the page keeps it until it leaves.
+  let holder: string | undefined
+  const errorId = (state: FieldStore, key: string) => {
+    const first =
+      holder ??
+      [...parts()].find(
+        (part) =>
+          part.slot === "error" &&
+          (part.props as { id?: string }).id === undefined &&
+          errorShown(state, api, part.props as FieldErrorProps)
+      )?.key
+    return !key || first === key ? `${id}-error` : `${id}-error-${key}`
+  }
+
   // The controls the field last read, so one leaving the page reads them again.
   let wired: HTMLElement[] = []
 
@@ -183,6 +202,11 @@ function fieldApiBody(
         if (validity[key]) {
           flags[key] = true
         }
+      }
+      const flag = componentFlagOf(el)
+      if (flag && flags.customError) {
+        delete flags.customError
+        flags[flag as ValidityKey] = true
       }
       next = { valid: false, flags, message }
       break
@@ -217,32 +241,47 @@ function fieldApiBody(
       }
     },
     internal: {
+      errorId,
+      descriptionId: (key: string) => descriptionId(parts(), id, key),
       bindRoot(el: HTMLElement) {
         root = el
         return bindRoot(el)
       },
-      // Parts register a microtask after they bind: Vue binds them in the middle
-      // of hydrating, when a render would be lost.
+      // A microtask after binding, since Vue binds mid-hydration. Each takes out
+      // only its own entry, so two parts sharing an id don't drop each other.
       register(list: "labels" | "descriptions" | "errors", partId: string) {
         let active = true
-        queueMicrotask(() => {
+        let added = false
+        afterBind(() => {
           if (active) {
-            store.set({
-              [list]: [
-                ...store.get()[list].filter((item) => item !== partId),
-                partId,
-              ],
-            })
+            added = true
+            store.set({ [list]: [...store.get()[list], partId] })
           }
         })
         return () => {
           active = false
-          queueMicrotask(() =>
-            store.set({
-              [list]: store.get()[list].filter((item) => item !== partId),
-            })
-          )
+          afterBind(() => {
+            const items = store.get()[list]
+            const index = items.indexOf(partId)
+            if (added && index !== -1) {
+              store.set({ [list]: items.filter((_, at) => at !== index) })
+            }
+          })
         }
+      },
+      holdError(el: HTMLElement, key: string) {
+        if (el.id !== `${id}-error`) {
+          return () => {}
+        }
+        holder = key
+        // A hidden error, like one in React's `<Activity>`, keeps its element
+        // and its id, so it lets go only once that element leaves the page.
+        return () =>
+          queueMicrotask(() => {
+            if (holder === key && !el.isConnected) {
+              holder = undefined
+            }
+          })
       },
       // The browser's message for the current problem, which an empty error shows.
       message: () => store.get().validity.message,
@@ -297,7 +336,7 @@ function fieldApiBody(
         // <label for> and drop the button's text, so the label activates it itself.
         const namedByContent =
           el instanceof HTMLButtonElement && !el.hasAttribute("role")
-        queueMicrotask(() =>
+        afterBind(() =>
           store.set({
             controlId: el.id || null,
             labelable: isLabelable(el) && !namedByContent,
@@ -327,7 +366,7 @@ function fieldApiBody(
     hush()
     // The control points at the parts that registered from now on, a
     // microtask later like their registering.
-    queueMicrotask(() => store.set({ bound: true }))
+    afterBind(() => store.set({ bound: true }))
     const form = () => {
       const control = controlsIn(el)[0]
       return (formInternals(control)?.form ??
@@ -526,36 +565,42 @@ const fieldPrimitive = /* @__PURE__ */ definePrimitive({
         registerById(el, (id) => api.internal.register("labels", id)),
     }),
 
-    description: slot<{}, FieldState>({
-      props: { id: "string" },
+    description: slot<{ value?: string }, FieldState>({
+      // Renderers key each description by a made value, like errors.
+      props: { id: "string", value: { kind: "string", from: "field" } },
       state: (state, { api }) => fieldState(state, api),
-      attrs: (state, { id, props, api }) => ({
-        id: props.id ?? `${id}-description`,
+      attrs: (state, { key, props, api }) => ({
+        id: props.id ?? api.internal.descriptionId(key),
         ...dataAttrs(state, api),
       }),
       bind: (el, { api }) =>
         registerById(el, (id) => api.internal.register("descriptions", id)),
     }),
 
-    error: slot<FieldErrorProps, FieldErrorState>({
-      // Each error with `match` is a part of its own, with an id made for it
-      // when left out, so an invalid submit reads every error's own `match`.
-      // One without takes `${id}-error`, which the control points at before
-      // the field binds.
-      props: { id: "id", match: matchAttribute },
+    error: slot<FieldErrorProps & { value?: string }, FieldErrorState>({
+      props: {
+        id: "id",
+        match: matchAttribute,
+        // Internal: renderers key each error by a made value, so an invalid
+        // submit reads every error's own `match`. Field has no `field` slot,
+        // so no element attribute either.
+        value: { kind: "string", from: "field" },
+      },
       present: (state, { props, api }) => errorShown(state, api, props),
       state: (state, { api }) => errorState(state, api),
       attrs: (state, { id, key, props, api }) => ({
-        id: props.id ?? (key ? `${id}-error-${key}` : `${id}-error`),
+        id: props.id ?? api.internal.errorId(state, key),
         ...dataAttrs(state, api),
       }),
-      bind: (el, { api }) => {
+      bind: (el, { api, key }) => {
         const unregister = registerById(el, (id) =>
           api.internal.register("errors", id)
         )
+        const unhold = api.internal.holdError(el, key)
         const unannounce = api.internal.announce(el)
         return () => {
           unregister()
+          unhold()
           unannounce()
         }
       },

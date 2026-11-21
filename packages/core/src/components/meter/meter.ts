@@ -6,6 +6,7 @@ import {
   formatGaugeValue,
   indicatorStyle,
   labelId,
+  labelledBy,
   percentBetween,
   roundPercent,
   type GaugeLabelDetails,
@@ -14,6 +15,7 @@ import {
 } from "../../foundation/gauge/gauge"
 import { dev } from "#dev"
 import { checkName } from "#name-check"
+import { flagWhileBound } from "../../foundation/kernel/bound-keys"
 import { css } from "../../foundation/kernel/inline-style"
 import { bindPageLocale } from "../../foundation/text/locale"
 import { definePrimitive } from "../../foundation/kernel/primitive"
@@ -65,6 +67,7 @@ type State = GaugeSettings & {
   value: number
   // How many Label parts are on the page. Any of them names the meter.
   labels: number
+  bound: boolean
 }
 
 const percentOf = (state: State) =>
@@ -95,6 +98,7 @@ const meterPrimitive = /* @__PURE__ */ definePrimitive({
   state: (options: MeterOptions): State => ({
     ...settings(options),
     labels: 0,
+    bound: false,
     pageLocale: null,
   }),
   sync: settings,
@@ -107,7 +111,7 @@ const meterPrimitive = /* @__PURE__ */ definePrimitive({
       state: meterState,
       attrs: (state, { id }) => ({
         ...gaugeAria(state.value, state),
-        "aria-labelledby": state.labels ? labelId(id) : undefined,
+        "aria-labelledby": labelledBy(state, id),
         // For anything else that should follow the value, like a ring's sweep.
         style: css({ "--meter-value": `${roundPercent(percentOf(state))}%` }),
       }),
@@ -117,6 +121,7 @@ const meterPrimitive = /* @__PURE__ */ definePrimitive({
         if (dev) {
           checkName(el, "Meter", { component: "meter", id })
         }
+        return flagWhileBound(store, "bound")
       },
     }),
     track: slot<{}, MeterState>({ state: meterState }),
@@ -130,13 +135,14 @@ const meterPrimitive = /* @__PURE__ */ definePrimitive({
       attrs: (_, { id }) => ({ id: labelId(id) }),
       bind: (_, { api }) => api.internal.label(),
     }),
-    // The formatted value. Its text isn't announced on its own: a meter's
-    // content is presentational, and the meter reads the value through `aria-valuetext`.
+    // The meter reads the value through `aria-valuetext`. Chromium still exposes a
+    // meter's text, so the visible value is hidden to keep it from being read twice.
     value: slot<{}, MeterValueState>({
       state: (state) => ({
         ...meterState(state),
         text: formatGaugeValue(state.value, state),
       }),
+      attrs: () => ({ "aria-hidden": "true" }),
     }),
   }),
 })

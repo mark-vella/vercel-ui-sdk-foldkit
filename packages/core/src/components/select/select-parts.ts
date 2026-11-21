@@ -28,6 +28,7 @@ import {
   warnIfUnnamed,
 } from "../../foundation/lists/listbox-parts"
 import { flagWhileBound, settleFlag } from "../../foundation/kernel/bound-keys"
+import { accessibleName } from "../../foundation/text/accessible-name"
 import {
   itemIconsFeature,
   optionIcon,
@@ -57,8 +58,9 @@ import type {
   SelectValueProps,
   SelectValueState,
 } from "./select"
-import type { SelectApi, SelectState } from "./select-api"
+import { virtual, type SelectApi, type SelectState } from "./select-api"
 import { formatLabels, listOf } from "../../foundation/lists/listbox-value"
+import { bindPageLocale, localeOf } from "../../foundation/text/locale"
 import { selects } from "../../foundation/kernel/selects"
 import { direct, live } from "../../foundation/kernel/live"
 
@@ -115,6 +117,24 @@ function contentState(state: SelectState, { api }: { api: SelectApi }) {
   }
 }
 
+// A list that points at its trigger is named after the value the trigger
+// shows (accname 1.2, step 2E), so an open one copies the trigger's name, once
+// `labeled` settles. Closed it has no name, so a query by label finds the trigger alone.
+function listName(state: SelectState, id: string, api: SelectApi) {
+  if (state.labeled) {
+    return { "aria-labelledby": `${id}-label` }
+  }
+  const trigger =
+    state.open && state.labeled === false
+      ? api.internal.triggerElement()
+      : undefined
+  const name = (trigger && accessibleName(trigger)) || undefined
+  return {
+    "aria-labelledby": name ? undefined : `${id}-trigger`,
+    "aria-label": name,
+  }
+}
+
 // An option shows the highlight and its own entry in the listing, which
 // covers the query and the value. Every other key is named here, so a key the
 // state gains later is a type error until someone decides whether options read it.
@@ -139,9 +159,11 @@ const unreadByItems = {
   items: [],
   labels: [],
   icons: [],
+  pageLocale: [],
   query: [],
   searchable: [],
   focusInList: [],
+  virtualFocus: [],
   status: [],
   mounts: [],
   settled: [],
@@ -172,7 +194,11 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
   trigger: slot<TriggerProps, SelectTriggerState>({
     role: "combobox",
     focus: "native",
-    keys: ["ArrowDown", "ArrowUp", "Home", "End", "Enter", " ", "typeahead"],
+    // With `virtualFocus`, the open list's keys too, since focus stays here.
+    keys: (state) =>
+      state.virtualFocus
+        ? [...listStepKeys, "Home", "End", "Enter", " ", "Tab", "typeahead"]
+        : ["ArrowDown", "ArrowUp", "Home", "End", "Enter", " ", "typeahead"],
     props: {
       disabled: "boolean",
       // Internal: passed by renderers. Select has no `field` slot, so no element attribute either.
@@ -205,6 +231,12 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
     },
     // Settling that there's no label drops the reference without rendering the trigger again.
     direct: direct(["aria-labelledby"]),
+    live: live((state, { api }) => ({
+      "aria-activedescendant":
+        state.virtualFocus && !state.searchable
+          ? api.internal.activeDescendant(state)
+          : undefined,
+    })),
     on: {
       keydown: (event, { api, el }) => api.internal.onTriggerKeyDown(event, el),
       pointerdown(event, { api, el, props, store }) {
@@ -236,6 +268,7 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
     },
     bind(el, { api, id, store }) {
       settleFlag(store, "labeled")
+      bindPageLocale(el, (pageLocale) => store.set({ pageLocale }))
       // A value whose label or icon only its item knows: render the list
       // hidden so the item registers, once the parts that render now have.
       if (!store.get().items && !api.internal.options().itemToLabel) {
@@ -268,7 +301,7 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
       const labels = api.internal.selection.labels()
       return {
         value: state.value,
-        label: formatLabels(labels, props),
+        label: formatLabels(labels, props, localeOf(state)),
         labels,
         placeholder: labels.length === 0,
       }
@@ -285,7 +318,7 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
       const write = () => {
         const labels = api.internal.selection.labels()
         const text = labels.length
-          ? formatLabels(labels, props)
+          ? formatLabels(labels, props, localeOf(store.get()))
           : (props.placeholder ?? store.get().placeholder ?? "")
         if (el.textContent !== text) {
           el.textContent = text
@@ -320,15 +353,11 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
       searching(state)
         ? [...listStepKeys, "Enter", "Tab"]
         : [...listStepKeys, "Home", "End", "Enter", " ", "Tab", "typeahead"],
-    attrs: (state, { id }) => ({
+    attrs: (state, { id, api }) => ({
       ...popupContentAttrs(state, id),
       "aria-multiselectable":
         !state.listed && state.multiple ? "true" : undefined,
-      "aria-labelledby": state.listed
-        ? undefined
-        : state.labeled
-          ? `${id}-label`
-          : `${id}-trigger`,
+      ...(state.listed ? undefined : listName(state, id, api)),
       "aria-busy":
         !state.listed && state.status === "loading" ? "true" : undefined,
       "data-presentation": state.presentation,
@@ -362,10 +391,10 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
     role: "listbox",
     keys: { none: "The content around it handles them." },
     state: contentState,
-    attrs: (state, { id }) => ({
+    attrs: (state, { id, api }) => ({
       id: `${id}-list`,
       "aria-multiselectable": state.multiple ? "true" : undefined,
-      "aria-labelledby": state.labeled ? `${id}-label` : `${id}-trigger`,
+      ...listName(state, id, api),
       "aria-busy": state.status === "loading" ? "true" : undefined,
     }),
     bind: (el, { store }) => flagWhileBound(store, "listed"),
@@ -402,11 +431,22 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
       store.set({ searchable: true })
       // The DOM property, since an input's value attribute stops applying once someone types.
       const input = el as HTMLInputElement
+      // Not until the field's input event is over: an owner's handler can flush a render before
+      // Select reads the typed text, and the old query would replace it. A task, since microtasks
+      // run between a real event's listeners.
+      let typing = false
       const write = () => {
-        if (input.value !== store.get().query) {
+        if (!typing && input.value !== store.get().query) {
           input.value = store.get().query
         }
       }
+      const onInput = () => {
+        typing = true
+        setTimeout(() => {
+          typing = false
+        })
+      }
+      input.addEventListener("input", onInput, { capture: true })
       write()
       if (dev) {
         warnIfUnnamed(
@@ -421,6 +461,7 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
       const unsubscribe = store.subscribe(write)
       return () => {
         unsubscribe()
+        input.removeEventListener("input", onInput, { capture: true })
         queueMicrotask(
           () =>
             !api.internal.searchElement() && store.set({ searchable: false })
@@ -431,7 +472,7 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
 
   item: slot<ItemProps, SelectItemState>({
     role: "option",
-    focus: (state) => (searching(state) ? "active-descendant" : "roving"),
+    focus: (state) => (virtual(state) ? "active-descendant" : "roving"),
     props: {
       label: "string",
       disabled: "boolean",
@@ -466,11 +507,11 @@ const selectSlots = (slot: SlotFactory<SelectState, SelectApi>) => ({
     })),
     on: {
       pointermove: (event, { api, key }) => api.internal.hover(key, event),
-      // Presses keep focus in the search field, so typing goes on.
+      // Presses keep focus in the search field or on the trigger.
       pointerdown: (event, context) =>
-        searching(context.store.get()) && holdFocus(event, context),
+        virtual(context.store.get()) && holdFocus(event, context),
       mousedown: (event, context) =>
-        searching(context.store.get()) && holdFocus(event, context),
+        virtual(context.store.get()) && holdFocus(event, context),
     },
     press: ({ api, key }, event) => api.internal.choose(key, event),
     bind(el, context) {

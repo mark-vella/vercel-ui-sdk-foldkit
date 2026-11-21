@@ -1,14 +1,14 @@
 # Solid expert: knowledge
 
-What the Solid expert knows. Part 1 is Solid 2 itself, part 2 is how `@ui-sdk/solid` is built, part 3 is the checklist a review walks. Pinned to what the repo installs: `solid-js` 2.0.0-rc.14 with `@solidjs/web` and `@solidjs/signals` (peer range `>=2.0.0-rc.14 <3`). Solid 2 isn't final: when an rc changes an API, update this file.
+What the Solid expert knows. Part 1 is Solid 2 itself, part 2 is how `@ui-sdk/solid` is built, part 3 is the checklist a review walks. Pinned to what the repo installs: `solid-js` 2.0.0 with `@solidjs/web` and `@solidjs/signals` (peer range `^2.0.0`). When a Solid release changes an API, update this file.
 
-Last checked: 2026-10-28, against `node_modules/solid-js` 2.0.0-rc.14 (exports and `.d.ts` JSDoc read; Solid 2's own docs are thin, so the types are the source).
+Last checked: 2026-11-18, against `node_modules/solid-js` 2.0.0 (every export named here exists; `node_modules/solid-js/CHEATSHEET.md` and `skills/` ship with the package and are the source).
 
 ## 1. Solid 2, as its types and docs write it
 
 Solid 1 habits are the main thing to catch. These changed:
 
-| Solid 1                    | Solid 2 (rc.14)                                                                                                                                                                                 |
+| Solid 1                    | Solid 2                                                                                                                                                                                         |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mergeProps`, `splitProps` | `merge(...)`, `omit(props, ...keys)` from `solid-js`                                                                                                                                            |
 | `onMount`                  | `onSettled(fn)`, which may return a cleanup                                                                                                                                                     |
@@ -59,8 +59,8 @@ Solid 1 habits are the main thing to catch. These changed:
 - On the server, memos compute as they're created and effects don't run; `isServer` tells. Context providers render their children lazily.
 - `hydrate()` claims server elements; while hydrating, refs see server attributes and children before Solid patches them, and Solid skips text writes and never removes server attributes. Anything that reads or writes the DOM belongs after hydration (`onSettled`).
 - `isHydrating()` is exported from `solid-js`. It isn't reactive, and is meant for "render what the server did, switch in `onSettled`".
-- Solid 2 rc.14 `@solidjs/web` has built-in head management (`useHead`) and a `nonce` option (a string or `{ script, style }`) on `renderToString` and `renderToStream`, applied to its hydration script and head styles. `generateHydrationScript` and `HydrationScript` take a string nonce.
-- No released `@solidjs/start` (latest 2.2.2, checked 2026-11-09) supports Solid 2; it peers on `solid-js ^1.9.15`. Don't document SolidStart setups for `@ui-sdk/solid`.
+- `@solidjs/web` has built-in head management (`useHead`) and a `nonce` option (a string or `{ script, style }`) on `renderToString` and `renderToStream`, applied to its hydration script and head styles. `generateHydrationScript` and `HydrationScript` take a string nonce.
+- SolidStart is retired with Solid 2: server functions (`@solidjs/web/server-functions`) and the Vite plugin cover what it did. Don't document SolidStart setups for `@ui-sdk/solid`.
 
 ### Diagnostics
 
@@ -79,6 +79,7 @@ Solid 1 habits are the main thing to catch. These changed:
 Core holds every behavior; the adapter renders. Read `packages/solid/src/use-primitive.tsx`.
 
 - **`usePrimitive(primitive, () => options)`** makes one core instance under `untrack`, id `ui-sdk-${createUniqueId()}`, destroyed in `onCleanup`. Options are a memo compared by record (`sameRecord`), handed over in `createEffect(current, (next) => untrack(() => instance.setOptions(next)))`. Untracked, because `setOptions` reads a store's items as it takes a new list.
+- **`rootScope(function Name(props) { … })`** wraps every component that calls `usePrimitive`, so its body runs in a memo of its own and a controlled option that is still loading suspends the root, not the computation that made the app's component. A top-level wrap carries `/* @__PURE__ */`, or a bundler keeps the root in every bundle that imports the file. The memo runs the body under `untrack` with the component's label, which keeps `STRICT_READ_UNTRACKED` on there.
 - **Same-flush reads.** The instance follows what the props deliver (`instance.follow`), so a part reads a controlled value in the same flush as the app's own signals, before the effect hands it over (fixes `EFFECT_RELAY_TEAR`). A `createProjection` counts what the props changed by name, so a value moving between two of 500 items reruns two parts.
 - **Lists.** `createListSnapshots(primitive, memo)` hands controlled lists and data lists (`items`, tree data and the like) to core through one owner-less memo per array, so a store array changed in place reaches core as a new array while its items keep their identity.
 - **Per-part tracking.** `createTracker` gives each part a tick signal (`ownedWrite: true`) and an attributes tick; attributes are a memo compared by record, lazy on the server. The attributes memo calls core's `takeOwnId(part, user.id)`, so the parts after it point at an author id from their first render. It does so only until the part's element binds; after that, the id comes from the element.
@@ -89,7 +90,7 @@ Core holds every behavior; the adapter renders. Read `packages/solid/src/use-pri
 - **Children functions.** A children function that takes state runs in the element's tracked children scope, so a read in its body rebuilds the subtree when that value changes. Read state in JSX or through an accessor instead.
 - **Payloads.** Content parts are generic (`DialogContent<Payload>`), so a popup's payload reads without a cast. Nothing ties that type to the controller's.
 - **Context.** Each primitive's parts share one context (`scopeOf`); `providePrimitive` provides the handle. `provided()` renders a provider's children in document order on the server, so a toolbar's tab stop goes to the first item.
-- **`ownedWrite`** marks signals written while children render (a combobox's "has its own content"), which goes when Solid 2 is final. It also marks every signal fed by a core subscription (`createTracked`, the menu's `appleSignal`, token input hosts, async options, overlays, controller targets), since a part's unbind fires those listeners inside a disposing computation. That one stays.
+- **`ownedWrite`** marks signals written while children render (a combobox's "has its own content"): Solid 2.0.0 throws `REACTIVE_WRITE_IN_OWNED_SCOPE` without it. It also marks every signal fed by a core subscription (`createTracked`, the menu's `appleSignal`, token input hosts, async options, overlays, controller targets), since a part's unbind fires those listeners inside a disposing computation.
 - **Form reset**: form controls render a hidden native input, and core's `associate` (`packages/core/src/foundation/forms/form.ts`) resets them on the form's `reset` event. Shared by every adapter.
 - **Packages.** `@ui-sdk/core` is a peer dependency.
 

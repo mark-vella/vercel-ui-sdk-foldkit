@@ -39,12 +39,52 @@ test.describe("opening", () => {
     await expect(openStatus(page)).toHaveText("true:input-change")
   })
 
+  test("a field controlled through onChange keeps the typed trigger and opens the list", async ({
+    page,
+    open,
+    framework,
+  }) => {
+    test.skip(
+      framework !== "react",
+      "Only React sets a controlled field's value back in a render."
+    )
+    await open("trigger-menu", { controlled: "" })
+    await field(page).focus()
+    await page.keyboard.type("@")
+    await expect(field(page)).toHaveValue("@")
+    await expect(listbox(page)).toBeVisible()
+    await page.keyboard.type("car")
+    await expect(options(page)).toHaveText(["Carol White"], {
+      useInnerText: true,
+    })
+  })
+
   test("typing after the trigger filters the list", async ({ page }) => {
     await field(page).focus()
     await page.keyboard.type("@car")
     await expect(options(page)).toHaveText(["Carol White"], {
       useInnerText: true,
     })
+  })
+
+  test("text an input method commits filters the list", async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(
+      browserName !== "chromium",
+      "Only Chromium can drive an input method."
+    )
+    await field(page).focus()
+    await page.keyboard.type("hi @")
+    const session = await page.context().newCDPSession(page)
+    await session.send("Input.imeSetComposition", {
+      text: "やまだ",
+      selectionStart: 3,
+      selectionEnd: 3,
+    })
+    await session.send("Input.insertText", { text: "山田" })
+    await expect(options(page)).toHaveText(["山田太郎"], { useInnerText: true })
   })
 
   test("queries match Unicode letters and ignore accents", async ({ page }) => {

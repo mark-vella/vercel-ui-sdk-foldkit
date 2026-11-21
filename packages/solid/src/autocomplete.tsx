@@ -32,7 +32,9 @@ import {
 import { inSheetHeader, sheetHeader, SheetHeaderContext } from "./sheet-header"
 import {
   createParts,
+  ownChildren,
   providePrimitive,
+  rootScope,
   useAround,
   usePart,
   usePrimitive,
@@ -85,7 +87,9 @@ type AutocompleteProps = AutocompleteOptions & {
  * A text field that suggests as you type. The text is the value. Renders no element of its own.
  * @stable
  */
-function Autocomplete(props: AutocompleteProps) {
+const Autocomplete = /* @__PURE__ */ rootScope(function Autocomplete(
+  props: AutocompleteProps
+) {
   const field = useFieldControl()
   const options = omit(props, "children", "container")
   const autocomplete = usePrimitive(autocompletePrimitive, () => ({
@@ -95,27 +99,30 @@ function Autocomplete(props: AutocompleteProps) {
   }))
   useControllerEntry(() => props.controller, autocomplete)
   const [header, setHeader] = createSignal<HTMLElement | null>(null)
-  // Written by an AutocompleteContent among the children, while the children render.
-  const [hasContent, setHasContent] = createSignal(false, { ownedWrite: true })
   return (
     <AutocompleteContext value={autocomplete}>
       <ContainerContext value={() => props.container}>
         <SheetHeaderContext value={[header, (el) => setHeader(el)]}>
-          {providePrimitive(autocomplete, () => (
-            <>
-              <OwnContentContext value={setHasContent}>
+          {providePrimitive(autocomplete, () => {
+            const [own, hasContent] = ownChildren((register) => (
+              <OwnContentContext value={register}>
                 {props.children}
               </OwnContentContext>
-              <Show when={props.items && !hasContent()}>
-                <AutocompleteContent />
-              </Show>
-            </>
-          ))}
+            ))
+            return (
+              <>
+                {own()}
+                <Show when={props.items && !hasContent()}>
+                  <AutocompleteContent />
+                </Show>
+              </>
+            )
+          })}
         </SheetHeaderContext>
       </ContainerContext>
     </AutocompleteContext>
   )
-}
+})
 
 /**
  * A visible label for the field.
@@ -369,6 +376,7 @@ export type {
   AutocompleteStatusState,
   AutocompleteSubmitDetails,
   AutocompleteTriggerState,
+  AutocompleteValueChangeDetails,
   AutocompleteValueChangeReason,
   ListAnnouncement,
   ListData,

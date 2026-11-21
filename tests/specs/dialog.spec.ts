@@ -144,6 +144,34 @@ test.describe("focus", () => {
     await expect(page.getByRole("button", { name: "Close" })).toBeFocused()
   })
 
+  for (const [shift, edge] of [
+    [false, "last"],
+    [true, "first"],
+  ] as const) {
+    test(`${shift ? "Shift+Tab" : "Tab"} from inside an iframe that is the ${edge} element wraps around the dialog`, async ({
+      page,
+      tab,
+    }) => {
+      await openWithKeyboard(page)
+      await dialog(page).evaluate(
+        (el, shift) =>
+          el.insertAdjacentHTML(
+            shift ? "afterbegin" : "beforeend",
+            `<iframe title="Embed" srcdoc="<button>Inside</button>"></iframe>`
+          ),
+        shift
+      )
+      await page
+        .frameLocator('iframe[title="Embed"]')
+        .getByRole("button", { name: "Inside" })
+        .focus()
+      await tab({ shift })
+      await expect(
+        shift ? page.getByRole("button", { name: "Close" }) : field(page)
+      ).toBeFocused()
+    })
+  }
+
   test("Shift+Tab from the first element wraps to the checked radio of a group outside a form", async ({
     page,
     tab,
@@ -315,6 +343,71 @@ test.describe("focus", () => {
     await expect(field(page)).toBeFocused()
   })
 
+  test("Tab from a last control inside a shadow root wraps to the first, and Shift+Tab comes back to it", async ({
+    page,
+    tab,
+  }) => {
+    await defineElement(
+      page,
+      "x-end",
+      `<button type="button">Inner end</button>`
+    )
+    await openWithKeyboard(page)
+    await dialog(page).evaluate((el) =>
+      el.insertAdjacentHTML("beforeend", `<x-end></x-end>`)
+    )
+    await page.getByRole("button", { name: "Inner end" }).focus()
+    await tab()
+    await expect(field(page)).toBeFocused()
+    await tab({ shift: true })
+    expect(await focusedText(page)).toBe("Inner end")
+  })
+
+  test("Tab wraps past a shadow root that Tab skips, under an inert or tabindex -1 host", async ({
+    page,
+    tab,
+  }) => {
+    await defineElement(
+      page,
+      "x-skipped",
+      `<button type="button">Skipped</button>`
+    )
+    await openWithKeyboard(page)
+    await dialog(page).evaluate((el) =>
+      el.insertAdjacentHTML(
+        "beforeend",
+        `<button type="button">Real end</button><x-skipped tabindex="-1"></x-skipped><div inert><x-skipped></x-skipped></div>`
+      )
+    )
+    await page.getByRole("button", { name: "Real end" }).focus()
+    await tab()
+    await expect(field(page)).toBeFocused()
+    await tab({ shift: true })
+    await expect(page.getByRole("button", { name: "Real end" })).toBeFocused()
+  })
+
+  test("Tab wraps from the last stop of a shadow root that orders a positive tabindex first", async ({
+    page,
+    tab,
+  }) => {
+    await defineElement(
+      page,
+      "x-ordered",
+      `<button type="button">Inner a</button><button type="button" tabindex="1">Inner b</button>`
+    )
+    await openWithKeyboard(page)
+    await dialog(page).evaluate((el) =>
+      el.insertAdjacentHTML("beforeend", `<x-ordered></x-ordered>`)
+    )
+    await page.getByRole("button", { name: "Inner b" }).focus()
+    await tab()
+    expect(await focusedText(page)).toBe("Inner a")
+    await tab()
+    await expect(field(page)).toBeFocused()
+    await tab({ shift: true })
+    expect(await focusedText(page)).toBe("Inner a")
+  })
+
   test("opening focuses the first field even when a later one has a positive tabindex", async ({
     page,
   }) => {
@@ -339,6 +432,23 @@ test.describe("focus", () => {
     await page.keyboard.press("Escape")
     await expect(dialog(page)).toBeHidden()
     await expect(trigger(page)).toBeFocused()
+  })
+
+  test("an ancestor hears Escape already handled", async ({ page }) => {
+    await page.evaluate(() => {
+      document.body.addEventListener("keydown", (event) => {
+        ;(window as unknown as { __escapeSeen?: boolean }).__escapeSeen =
+          event.defaultPrevented
+      })
+    })
+    await openWithKeyboard(page)
+    await page.keyboard.press("Escape")
+    await expect(dialog(page)).toBeHidden()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __escapeSeen?: boolean }).__escapeSeen
+      )
+    ).toBe(true)
   })
 
   test("Escape after a click returns focus to the trigger", async ({
@@ -411,6 +521,17 @@ test.describe("dismissal", () => {
     await page.mouse.click(5, 5)
     await expect(dialog(page)).toBeHidden()
     await expect(trigger(page)).toBeFocused()
+  })
+
+  test("after pressing the backdrop, Space on the trigger opens it again", async ({
+    page,
+  }) => {
+    await openWithKeyboard(page)
+    await page.mouse.click(5, 5)
+    await expect(dialog(page)).toBeHidden()
+    await expect(trigger(page)).toBeFocused()
+    await page.keyboard.press("Space")
+    await expect(dialog(page)).toBeVisible()
   })
 
   test("clicking inside the dialog keeps it open", async ({ page }) => {
@@ -678,6 +799,30 @@ test.describe("nested dialogs", () => {
   })
 })
 
+test("a nested dialog mounted open with its parent opens above it, nested", async ({
+  open,
+  page,
+}) => {
+  await open("dialog", { open: "", "nested-open": "" })
+  await expect(nestedDialog(page)).toBeVisible()
+  await expect(dialog(page)).toHaveAttribute("data-nested-open", "")
+  await expect(nestedDialog(page)).toHaveAttribute("data-nested", "")
+  await expect(page.getByRole("button", { name: "Done" })).toBeFocused()
+  const box = (await nestedDialog(page).boundingBox())!
+  const onTop = await page.evaluate(
+    ([x, y]: number[]) =>
+      !!document
+        .elementFromPoint(x, y)
+        ?.closest('[role="dialog"][aria-labelledby]')
+        ?.textContent?.includes("Advanced settings"),
+    [box.x + box.width / 2, box.y + box.height / 2]
+  )
+  expect(onTop).toBe(true)
+  await page.keyboard.press("Escape")
+  await expect(nestedDialog(page)).toBeHidden()
+  await expect(dialog(page)).toBeVisible()
+})
+
 test.describe("alert dialog", () => {
   test("opens with focus on the least destructive action", async ({ page }) => {
     await alertTrigger(page).click()
@@ -925,4 +1070,26 @@ test.describe("top layer", () => {
       page.locator(`#${fixtureOptions.container} > [role="dialog"]`)
     ).toHaveCount(1)
   })
+})
+
+test("inline content and its backdrop stay where they render", async ({
+  page,
+  open,
+}) => {
+  await open("dialog", { inline: "", modal: "trap-focus" })
+  await trigger(page).click()
+  await expect(dialog(page)).toBeVisible()
+  const backdrop = page.locator(".dialog-backdrop").first()
+  for (const el of [dialog(page), backdrop]) {
+    expect(
+      await el.evaluate((node) => ({
+        topLayer: node.matches(":popover-open"),
+        inFixture: !!node.parentElement?.closest(".fixture"),
+      }))
+    ).toEqual({ topLayer: false, inFixture: true })
+  }
+  await expect(field(page)).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(dialog(page)).toBeHidden()
+  await expect(trigger(page)).toBeFocused()
 })

@@ -115,6 +115,17 @@
     animation: spin 300ms linear infinite;
   }
 
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* An entrance that keeps its end state, so the animation outlives it. */
+  .fill-in {
+    animation: fade-in 100ms both;
+  }
+
   /* Popover. Each rule targets the class and the data-slot. */
   [data-slot="popover-content"] {
     min-width: 180px;
@@ -418,31 +429,10 @@
   }
 
   [data-slot="image-cropper-handle"] {
-    position: absolute;
     width: 12px;
     height: 12px;
     margin: -6px;
     background: #fff;
-  }
-
-  [data-slot="image-cropper-handle"][data-position*="n"] {
-    top: 0;
-  }
-
-  [data-slot="image-cropper-handle"][data-position*="s"] {
-    top: 100%;
-  }
-
-  [data-slot="image-cropper-handle"][data-position*="w"] {
-    left: 0;
-  }
-
-  [data-slot="image-cropper-handle"][data-position*="e"] {
-    left: 100%;
-  }
-
-  [data-slot="image-cropper-handle"][data-position="e"] {
-    top: 50%;
   }
 
   .panel,

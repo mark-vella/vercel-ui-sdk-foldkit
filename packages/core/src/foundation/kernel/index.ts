@@ -8,8 +8,9 @@ export {
   popupResult,
   runAction,
 } from "./action"
+export { afterBind } from "./after-bind"
 export { checkedAttrs, idPart, openAttrs } from "./attrs"
-export { flagWhileBound, keyWhileBound, settleFlag } from "./bound-keys"
+export { flagWhileBound, keyWhileBound, later, settleFlag } from "./bound-keys"
 export { changeFrom, log } from "./change"
 export { createController, isControllerAttached } from "./controller"
 export { deriveFromOptions, deriveState } from "./derive"
@@ -28,6 +29,7 @@ export {
   withSource,
 } from "./details"
 export { settleDraft } from "./draft"
+export { takeEarlyText } from "./early-text"
 export { elements } from "./elements"
 export { isComposing, on, selectEvent } from "./events"
 export { createUndoStack, type UndoStackOptions } from "./undo-stack"

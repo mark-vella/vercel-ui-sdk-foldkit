@@ -15,6 +15,7 @@ import { joinField, useFieldControl } from "./field-context"
 import {
   createParts,
   renderStatic,
+  rootScope,
   usePart,
   usePrimitive,
   type PartProps,
@@ -27,7 +28,7 @@ type FileInputContextValue = PrimitiveHandle<typeof fileInputPrimitive>
 
 const FileInputContext = createContext<FileInputContextValue | null>(null)
 // The file each repetition of a list's children shows.
-const FileContext = createContext<File | null>(null)
+const FileContext = createContext<(() => File) | null>(null)
 
 function useFileInput(part: string) {
   const context = useContext(FileInputContext)
@@ -40,7 +41,7 @@ function useFileInput(part: string) {
 function useItemFile(part: string, own: () => File | undefined) {
   const listed = useContext(FileContext)
   return () => {
-    const file = own() ?? listed
+    const file = own() ?? listed?.()
     if (!file) {
       throw new Error(
         `${part} must be used inside <FileInputList>, or be given a file.`
@@ -69,7 +70,9 @@ const resolve = (value: unknown, state: unknown) =>
  * the picker and that a form submits.
  * @stable
  */
-function FileInput(props: FileInputOptions & DivProps<FileInputState>) {
+const FileInput = /* @__PURE__ */ rootScope(function FileInput(
+  props: FileInputOptions & DivProps<FileInputState>
+) {
   const field = useFieldControl()
   const fileInput = usePrimitive(fileInputPrimitive, () => ({
     value: props.value,
@@ -130,7 +133,7 @@ function FileInput(props: FileInputOptions & DivProps<FileInputState>) {
       {usePart(fileInput, "root", undefined, root, "div")}
     </FileInputContext>
   )
-}
+})
 
 const unconnected: FileInputState = {
   value: [],
@@ -196,7 +199,7 @@ function FileInputList(
   // Files keep their identity between changes, so each keeps its item.
   const items = (state: FileInputState) => (
     <For each={state.value as readonly File[]}>
-      {(file) => <FileContext value={file}>{props.children}</FileContext>}
+      {(file) => <FileContext value={() => file}>{props.children}</FileContext>}
     </For>
   )
   return usePart(
@@ -221,7 +224,7 @@ function FileInputItem(
   const item = () => ({ file: file(), value: fileKey(file()) })
   const rest = omit(props, "file")
   return (
-    <FileContext value={file()}>
+    <FileContext value={file}>
       {usePart(fileInput, "item", item, rest, "div")}
     </FileContext>
   )

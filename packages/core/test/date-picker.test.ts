@@ -231,6 +231,114 @@ describe("datePicker", () => {
     expect(picker.input().hasAttribute("aria-invalid")).toBe(false)
   })
 
+  // A controlled picker whose owner passes a value back with `pass`, as a framework does after it renders.
+  function controlled(onValueChange?: (value: string) => void) {
+    const controller = createDatePickerController()
+    const options: DatePickerOptions = {
+      today: "2026-10-16",
+      controller,
+      value: "2026-11-14",
+      onValueChange: (value) => onValueChange?.(value as string),
+    }
+    const picker = mount(options)
+    const pass = (value: string) =>
+      picker.instance.setOptions({ id: "d", ...options, value })
+    return { controller, pass, month: () => picker.instance.get().month }
+  }
+
+  test("a value set from code turns the calendar to it", () => {
+    const controller = createDatePickerController()
+    const picker = mount({ controller, defaultValue: "2026-11-14" })
+    expect(controller.setValue("2026-12-25")).toBe(true)
+    expect(picker.instance.get().month).toBe("2026-12")
+  })
+
+  test("a controlled value set from code turns the calendar once its owner passes it back", () => {
+    const { controller, pass, month } = controlled()
+    expect(controller.setValue("2026-12-25")).toBe(true)
+    pass("2026-12-25")
+    expect(month()).toBe("2026-12")
+  })
+
+  test("a controlled value its owner turns down or replaces takes the calendar with it", () => {
+    const kept = controlled()
+    kept.controller.setValue("2026-12-25")
+    kept.pass("2026-11-14")
+    expect(kept.month()).toBe("2026-11")
+    const replaced = controlled()
+    replaced.controller.setValue("2026-12-25")
+    replaced.pass("2027-03-01")
+    expect(replaced.month()).toBe("2027-03")
+  })
+
+  test("a value onValueChange replaced turns the calendar to what it kept", () => {
+    const controller = createDatePickerController()
+    const picker = mount({
+      controller,
+      defaultValue: "2026-11-14",
+      onValueChange(value) {
+        if (value === "2026-12-25") {
+          controller.setValue("2027-01-05")
+        }
+      },
+    })
+    controller.setValue("2026-12-25")
+    expect(picker.instance.get().value).toBe("2027-01-05")
+    expect(picker.instance.get().month).toBe("2027-01")
+  })
+
+  test("a value onValueChange put back leaves the calendar on it", () => {
+    const controller = createDatePickerController()
+    const picker = mount({
+      controller,
+      defaultValue: "2026-11-14",
+      onValueChange(value) {
+        if (value === "2026-12-25") {
+          controller.setValue("2026-11-14")
+        }
+      },
+    })
+    controller.setValue("2026-12-25")
+    expect(picker.instance.get().value).toBe("2026-11-14")
+    expect(picker.instance.get().month).toBe("2026-11")
+  })
+
+  test("a value onValueChange echoes still turns the calendar to it", () => {
+    const controller = createDatePickerController()
+    let echoed = false
+    const picker = mount({
+      controller,
+      defaultValue: "2026-11-14",
+      onValueChange(value) {
+        if (!echoed) {
+          echoed = true
+          controller.setValue(value as string)
+        }
+      },
+    })
+    controller.setValue("2026-12-25")
+    expect(picker.instance.get().month).toBe("2026-12")
+  })
+
+  test("the calendar follows the value a binding writes, whatever onValueChange asked for", () => {
+    const bound = controlled((value) => {
+      if (value === "2026-12-25") {
+        bound.controller.setValue("2026-11-14")
+      }
+    })
+    bound.controller.setValue("2026-12-25")
+    bound.pass("2026-12-25")
+    expect(bound.month()).toBe("2026-12")
+    const redirected = controlled((value) => {
+      if (value === "2026-12-26") {
+        redirected.controller.setValue("2027-01-04")
+      }
+    })
+    redirected.controller.setValue("2026-12-26")
+    redirected.pass("2026-12-26")
+    expect(redirected.month()).toBe("2026-12")
+  })
+
   test("clearing the text clears the value", async () => {
     const picker = mount({ defaultValue: "2026-10-16" })
     await picker.type("")
@@ -421,6 +529,30 @@ describe("datePicker", () => {
     expect(range.setValue(["2026-10-20", "2026-10-22"])).toBe(true)
   })
 
+  test("a controller can't set text that isn't a date, and the value stays", () => {
+    const changes: unknown[] = []
+    const controller = createDatePickerController()
+    const picker = mount({
+      controller,
+      defaultValue: "2026-10-16",
+      onValueChange: (value) => changes.push(value),
+    })
+    for (const text of ["25/12/2026", "2026-02-30", "tomorrow"]) {
+      expect(controller.setValue(text as never)).toBe(false)
+    }
+    expect([picker.instance.get().value, changes]).toEqual(["2026-10-16", []])
+    expect(controller.setValue(null)).toBe(true)
+
+    const range = createDatePickerController()
+    const ranged = mount({
+      controller: range,
+      mode: "range",
+      defaultValue: ["2026-10-20", "2026-10-22"],
+    })
+    expect(range.setValue(["2026-10-21"] as never)).toBe(false)
+    expect(ranged.instance.get().value).toEqual(["2026-10-20", "2026-10-22"])
+  })
+
   test("a controller can't change a disabled or read-only picker, but the browser's restore can", () => {
     for (const locked of [{ disabled: true }, { readOnly: true }]) {
       const controller = createDatePickerController()
@@ -455,4 +587,21 @@ describe("datePicker", () => {
     expect(picker.get("trigger").hasAttribute("disabled")).toBe(true)
     expect(picker.day("2026-10-16").hasAttribute("tabindex")).toBe(false)
   })
+})
+
+test("a field a framework rendered before its root read the page's language keeps its date", () => {
+  const instance = datePicker({ id: "due", defaultValue: "2026-10-16" })
+  const root = document.body.appendChild(document.createElement("div"))
+  root.lang = "de"
+  const input = root.appendChild(document.createElement("input"))
+  input.value = String(attrs(instance.part("input", {}), {}).value)
+  expect(input.value).toBe("10/16/2026")
+  cleanups.push(
+    bind(instance.part("root"), root),
+    bind(instance.part("input", {}), input),
+    () => instance.destroy()
+  )
+  expect(input.value).toBe("16.10.2026")
+  expect(input.hasAttribute("aria-invalid")).toBe(false)
+  expect(instance.get().value).toBe("2026-10-16")
 })

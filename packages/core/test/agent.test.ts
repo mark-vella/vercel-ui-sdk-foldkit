@@ -13,11 +13,13 @@ import {
 } from "../src/page/agent/agent"
 import { button } from "../src/components/button/button"
 import { checkbox } from "../src/components/checkbox/checkbox"
+import { collapsible } from "../src/components/collapsible/collapsible"
 import { combobox } from "../src/components/combobox/combobox"
 import { datePicker } from "../src/components/date-picker/date-picker"
 import { dialog } from "../src/components/dialog/dialog"
-import { input, textarea } from "../src/components/input/input"
+import { input, inputGroup, textarea } from "../src/components/input/input"
 import { listbox } from "../src/components/listbox/listbox-root"
+import { menu } from "../src/components/menu/menu"
 import { numberInput } from "../src/components/number-input/number-input"
 import { pagination } from "../src/components/pagination/pagination"
 import { passwordInput } from "../src/components/password-input/password-input"
@@ -28,9 +30,14 @@ import { select } from "../src/components/select/select"
 import { separator } from "../src/components/separator/separator"
 import { slider } from "../src/components/slider/slider"
 import { tabs } from "../src/components/tabs/tabs"
+import { tokenInput } from "../src/components/token-input/token-input"
+import { toastRegion } from "../src/components/toast/toast"
+import { createToaster } from "../src/components/toast/toaster"
 import { toolbar } from "../src/components/toolbar/toolbar"
+import { createOverlays } from "../src/page/overlays/overlays"
 import { tree } from "../src/components/tree/tree"
 import { triggerMenu } from "../src/components/trigger-menu/trigger-menu"
+import { tooltip } from "../src/components/tooltip/tooltip"
 
 let cleanups: (() => void)[] = []
 afterEach(() => {
@@ -253,6 +260,36 @@ describe("agent", () => {
     }
   )
 
+  test.each([
+    ["input", input],
+    ["textarea", textarea],
+  ] as const)(
+    "a read-only %s takes no actions, and a required one says so",
+    async (tag, make) => {
+      const agent = createAgent()
+      const instance = make({ id: "note", defaultValue: "Kept" })
+      const el = document.createElement(tag)
+      el.setAttribute("aria-label", "Note")
+      document.body.append(el)
+      cleanups.push(
+        bind(instance.part("root", { readOnly: true, required: true }), el),
+        () => instance.destroy()
+      )
+      const [component] = agent.snapshot()
+      expect(component).toMatchObject({
+        label: "Note",
+        disabled: true,
+        required: true,
+        actions: [],
+      })
+      const outcome = await agent.act({
+        steps: [{ ref: "Note", action: "setValue", args: ["Changed"] }],
+      })
+      expect(outcome.error?.message).toContain("takes no setValue now")
+      expect(instance.get().value).toBe("Kept")
+    }
+  )
+
   test("a date picker whose input a disabled fieldset disables takes no actions", async () => {
     const agent = createAgent()
     const instance = datePicker({ id: "due", defaultMonth: "2026-11" })
@@ -384,6 +421,64 @@ describe("agent", () => {
     unbind()
     instance.destroy()
     expect(password()).toEqual([])
+  })
+
+  test("a toast's action and close are pressed by their text, a link action too", async () => {
+    // jsdom has neither, and a toast measures itself as it binds.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      }
+    )
+    Element.prototype.getAnimations ??= () => []
+    cleanups.push(() => vi.unstubAllGlobals())
+    const agent = createAgent()
+    const toaster = createToaster({ overlays: createOverlays() })
+    const region = toastRegion({ id: "toasts", toaster })
+    cleanups.push(region.api.internal.connect(), () => region.destroy())
+    const undone: string[] = []
+    // Shows a toast, presses one of its buttons by text, and takes it off the page.
+    async function pressed(title: string, text: string, href?: string) {
+      const id = toaster(title, { duration: Infinity })
+      const root = document.body.appendChild(document.createElement("div"))
+      const unbinds = [bind(region.part("root", { id }), root)]
+      for (const slot of ["action", "close"] as const) {
+        const link = slot === "action" && href
+        const el = root.appendChild(
+          document.createElement(link ? "a" : "button")
+        )
+        el.textContent = slot === "action" ? "Undo" : "Dismiss"
+        if (link) {
+          el.setAttribute("href", href)
+        }
+        const part = region.part(slot, {
+          id: `${id}-${slot}`,
+          toast: id,
+          ...(slot === "action" && { onAction: () => undone.push(title) }),
+        })
+        unbinds.push(bind(part, el))
+      }
+      const seen = agent.snapshot().find((found) => found.component === "toast")
+      await agent.act({
+        steps: [{ ref: "toast", action: "press", args: [text] }],
+      })
+      unbinds.forEach((unbind) => unbind())
+      root.remove()
+      return seen
+    }
+    expect(await pressed("Deleted", "Undo")).toMatchObject({
+      buttons: ["Undo", "Dismiss"],
+      actions: ["pause", "press"],
+    })
+    expect(await pressed("Archived", "Undo", "#archive")).toMatchObject({
+      buttons: ["Undo", "Dismiss"],
+    })
+    expect(undone).toEqual(["Deleted", "Archived"])
+    await pressed("Saved", "Dismiss")
+    expect(undone).toEqual(["Deleted", "Archived"])
+    expect(toaster.toasts()).toEqual([])
   })
 
   test("a toolbar's buttons are pressed by their text", async () => {
@@ -544,6 +639,171 @@ describe("agent", () => {
     expect(onValueChange).not.toHaveBeenCalled()
   })
 
+  function mountCombobox(
+    options: Parameters<typeof combobox>[0],
+    label: string
+  ) {
+    const instance = combobox(options)
+    const el = document.body.appendChild(document.createElement("input"))
+    el.setAttribute("aria-label", label)
+    cleanups.push(bind(instance.part("input"), el), () => instance.destroy())
+    return instance
+  }
+
+  test("a combobox refuses a value that isn't in its list, unless it allows custom values", async () => {
+    const agent = createAgent()
+    const items = [
+      { value: "fra", label: "Frankfurt" },
+      { value: "sin", label: "Singapore" },
+    ]
+    const region = mountCombobox({ id: "region", items }, "Region")
+    const refused = await agent.act({
+      steps: [{ ref: "Region", action: "setValue", args: ["Tokyo"] }],
+    })
+    expect(refused.error?.message).toMatch(
+      /^No item "Tokyo" in Region \(c\d+\)\. Its items: Frankfurt, Singapore\.$/
+    )
+    expect(region.get().value).toBeNull()
+
+    const city = mountCombobox(
+      { id: "city", items, allowCustomValue: true },
+      "City"
+    )
+    const custom = await agent.act({
+      steps: [{ ref: "City", action: "setValue", args: ["Tokyo"] }],
+    })
+    expect(custom.ok, custom.error?.message).toBe(true)
+    expect(city.get().value).toBe("Tokyo")
+
+    const stops = mountCombobox(
+      { id: "stops", items, multiple: true, defaultValue: ["ber"] },
+      "Stops"
+    )
+    const kept = await agent.act({
+      steps: [{ ref: "Stops", action: "setValue", args: [["ber", "sin"]] }],
+    })
+    expect(kept.ok, kept.error?.message).toBe(true)
+    expect(stops.get().value).toEqual(["ber", "sin"])
+    const unknown = await agent.act({
+      steps: [{ ref: "Stops", action: "setValue", args: [["ber", "tok"]] }],
+    })
+    expect(unknown.error?.message).toMatch(/^No item "tok" in Stops/)
+  })
+
+  test("a combobox takes an item it shows while its query is empty, by its value or its label", async () => {
+    const agent = createAgent()
+    const region = mountCombobox(
+      {
+        id: "region",
+        items: [{ value: "fra", label: "Frankfurt" }],
+        emptyItems: [
+          { value: "fra", label: "Frankfurt" },
+          { value: "tok", label: "Tokyo" },
+        ],
+      },
+      "Region"
+    )
+    const [found] = (await agent.query({ within: "Region" })) as {
+      items: unknown[]
+    }[]
+    expect(found.items).toEqual([
+      { value: "fra", label: "Frankfurt" },
+      { value: "tok", label: "Tokyo" },
+    ])
+    for (const text of ["tok", "fra", "Tokyo"]) {
+      const outcome = await agent.act({
+        steps: [{ ref: "Region", action: "setValue", args: [text] }],
+      })
+      expect(outcome.ok, outcome.error?.message).toBe(true)
+    }
+    expect(region.get().value).toBe("tok")
+  })
+
+  test("a combobox or select whose data has no items refuses any value", async () => {
+    const agent = createAgent()
+    const region = mountCombobox(
+      { id: "region", items: [], filter: false },
+      "Region"
+    )
+    const stops = mountCombobox(
+      { id: "stops", items: [], multiple: true },
+      "Stops"
+    )
+    const plan = select({ id: "plan", items: [] })
+    const trigger = document.body.appendChild(document.createElement("button"))
+    trigger.setAttribute("aria-label", "Plan")
+    cleanups.push(bind(plan.part("trigger"), trigger), () => plan.destroy())
+    for (const [ref, value] of [
+      ["Region", "Tokyo"],
+      ["Stops", ["tok"]],
+      ["Plan", "Pro"],
+    ] as const) {
+      const outcome = await agent.act({
+        steps: [{ ref, action: "setValue", args: [value] }],
+      })
+      expect(outcome.error?.message).toMatch(
+        new RegExp(`^No item "${value}" in ${ref} `)
+      )
+    }
+    expect(region.get().value).toBeNull()
+    expect(stops.get().value).toEqual([])
+    expect(plan.get().value).toBeNull()
+  })
+
+  test("a combobox that renders its own items and shows none refuses a value, unless it allows custom values", async () => {
+    const agent = createAgent()
+    const region = mountCombobox({ id: "region", defaultOpen: true }, "Region")
+    const refused = await agent.act({
+      steps: [{ ref: "Region", action: "setValue", args: ["Tokyo"] }],
+    })
+    expect(refused.error?.message).toMatch(
+      /^No item "Tokyo" in Region \(c\d+\)\. Its items: none\.$/
+    )
+    expect(region.get().value).toBeNull()
+    const stops = mountCombobox(
+      { id: "stops", defaultOpen: true, multiple: true },
+      "Stops"
+    )
+    const list = await agent.act({
+      steps: [{ ref: "Stops", action: "setValue", args: [["tok"]] }],
+    })
+    expect(list.error?.message).toMatch(/^No item "tok" in Stops /)
+    expect(stops.get().value).toEqual([])
+    const city = mountCombobox(
+      { id: "city", defaultOpen: true, allowCustomValue: true },
+      "City"
+    )
+    const taken = await agent.act({
+      steps: [{ ref: "City", action: "setValue", args: ["Tokyo"] }],
+    })
+    expect(taken.ok, taken.error?.message).toBe(true)
+    expect(city.get().value).toBe("Tokyo")
+  })
+
+  test("a combobox takes the value it holds, even one its list no longer has", async () => {
+    const agent = createAgent()
+    const onValueChange = vi.fn()
+    const region = mountCombobox(
+      {
+        id: "region",
+        items: [{ value: "fra", label: "Frankfurt" }],
+        defaultValue: "ber",
+        onValueChange,
+      },
+      "Region"
+    )
+    const outcome = await agent.act({
+      steps: [{ ref: "Region", action: "setValue", args: ["ber"] }],
+    })
+    expect(outcome.ok, outcome.error?.message).toBe(true)
+    expect(region.get().value).toBe("ber")
+    const other = await agent.act({
+      steps: [{ ref: "Region", action: "setValue", args: ["tok"] }],
+    })
+    expect(other.error?.message).toMatch(/^No item "tok" in Region/)
+    expect(onValueChange).not.toHaveBeenCalled()
+  })
+
   test("setValue takes labels in a list of values, like a multiple combobox's", async () => {
     const agent = createAgent()
     const instance = combobox({
@@ -568,6 +828,53 @@ describe("agent", () => {
     })
     expect(outcome.ok, outcome.error?.message).toBe(true)
     expect(instance.get().value).toEqual(["theo", "ana"])
+  })
+
+  test("setValue takes one value or label for a list, like a multiple combobox's", async () => {
+    const agent = createAgent()
+    const instance = combobox({
+      id: "watchers",
+      multiple: true,
+      items: [
+        { value: "theo", label: "Theo Laurent" },
+        { value: "ana", label: "Ana Ruiz" },
+      ],
+    })
+    const el = document.body.appendChild(document.createElement("input"))
+    el.setAttribute("aria-label", "Watchers")
+    cleanups.push(bind(instance.part("input"), el), () => instance.destroy())
+    for (const [text, value] of [
+      ["ana", ["ana"]],
+      ["Theo Laurent", ["theo"]],
+    ] as const) {
+      const outcome = await agent.act({
+        steps: [{ ref: "Watchers", action: "setValue", args: [text] }],
+      })
+      expect(outcome.ok, outcome.error?.message).toBe(true)
+      expect(instance.get().value).toEqual(value)
+    }
+  })
+
+  test("setValue reads a token input's text as tokens, not as a list of one", async () => {
+    const agent = createAgent()
+    const instance = tokenInput({ id: "prompt" })
+    const el = document.body.appendChild(document.createElement("div"))
+    el.setAttribute("aria-label", "Prompt")
+    cleanups.push(bind(instance.part("editor"), el), () => instance.destroy())
+    const outcome = await agent.act({
+      steps: [
+        {
+          ref: "Prompt",
+          action: "setValue",
+          args: ["Ask [@Ada](mention:ada)"],
+        },
+      ],
+    })
+    expect(outcome.ok, outcome.error?.message).toBe(true)
+    expect(instance.api.getValue()).toMatchObject([
+      "Ask ",
+      { type: "mention", label: "Ada" },
+    ])
   })
 
   test("setValue refuses a disabled item, by its label or its value, as a person can't choose it", async () => {
@@ -1043,6 +1350,24 @@ describe("agent", () => {
     expect(shown.get().checked).toBe(true)
   })
 
+  test("a component in a popup that's animating out, like a menu after a choice, isn't on the page", async () => {
+    const agent = createAgent()
+    const shown = mountCheckbox({ id: "notes-shown" }, "Release notes")
+    mountCheckbox({ id: "notes-leaving" }, "Release notes")
+    const leaving = document.body.appendChild(document.createElement("div"))
+    leaving.setAttribute("data-ending-style", "")
+    leaving.append(document.body.querySelectorAll("label")[1])
+    expect(
+      agent
+        .snapshot()
+        .filter((component) => component.label === "Release notes")
+    ).toHaveLength(1)
+    await agent.act({
+      steps: [{ ref: "Release notes", action: "setChecked", args: [true] }],
+    })
+    expect(shown.get().checked).toBe(true)
+  })
+
   test("a component inside aria-hidden isn't on the page", () => {
     const agent = createAgent()
     mountCheckbox({ id: "shown" }, "Shown")
@@ -1209,6 +1534,30 @@ describe("agent", () => {
     ])
   })
 
+  test("a single tab doesn't name its tabs over the list's label", () => {
+    const agent = createAgent()
+    const files = tabs({ id: "open-files" })
+    const root = document.body.appendChild(document.createElement("div"))
+    const list = root.appendChild(document.createElement("div"))
+    list.setAttribute("aria-label", "Open files")
+    const tab = list.appendChild(document.createElement("button"))
+    tab.textContent = "index.ts"
+    // React binds a child before its parent.
+    cleanups.push(
+      bind(files.part("tab", { value: "index" }), tab),
+      bind(files.part("list"), list),
+      bind(files.part("root"), root),
+      () => files.destroy()
+    )
+    expect(
+      agent
+        .snapshot()
+        .find(
+          (component) => component.component === "tabs" && !component.offPage
+        )?.label
+    ).toBe("Open files")
+  })
+
   test("an item's label leaves out text a screen reader skips, like its check mark", async () => {
     const agent = createAgent()
     const people = listbox({ id: "people", multiple: true })
@@ -1361,6 +1710,31 @@ describe("agent", () => {
       component: "button",
       error: "Network down",
     })
+  })
+
+  test("a button rendered as a link lists press and takes it", async () => {
+    const agent = createAgent()
+    const instance = button({ id: "start" } as Parameters<typeof button>[0])
+    const el = document.createElement("a")
+    el.href = "#docs"
+    el.textContent = "Get started"
+    const onClick = vi.fn((event: Event) => event.preventDefault())
+    el.addEventListener("click", onClick)
+    document.body.append(el)
+    cleanups.push(bind(instance.part("root"), el), () => instance.destroy())
+    expect(agent.snapshot()[0]).toMatchObject({
+      component: "button",
+      label: "Get started",
+      actions: ["press"],
+    })
+    const pressed = await agent.act({
+      steps: [{ ref: "Get started", action: "press" }],
+    })
+    expect(pressed).toMatchObject({
+      ok: true,
+      steps: [{ result: 'Pressed "Get started".' }],
+    })
+    expect(onClick).toHaveBeenCalledTimes(1)
   })
 
   test("a press takes a button's own text", async () => {
@@ -1576,6 +1950,32 @@ describe("agent rows", () => {
       "Priya Shah Admin",
       "Tom Becker Admin",
     ])
+  })
+
+  test("a table's header row adds no row text, so a header button is found by its label", async () => {
+    const agent = createAgent()
+    const table = document.createElement("table")
+    table.innerHTML =
+      "<thead><tr><th><button>Email</button></th><th><button>Status</button></th></tr></thead>" +
+      "<tbody><tr><th>Row</th><td><button>Edit</button></td></tr></tbody>"
+    document.body.append(table)
+    const pressed: string[] = []
+    for (const el of table.querySelectorAll("button")) {
+      const instance = button({ id: el.textContent! })
+      el.addEventListener("click", () => pressed.push(el.textContent!))
+      cleanups.push(bind(instance.part("root"), el), () => instance.destroy())
+    }
+    const rows = Object.fromEntries(
+      agent
+        .snapshot()
+        .filter((component) => !component.offPage)
+        .map((component) => [component.label, component.row])
+    )
+    expect(rows).toEqual({ Email: undefined, Status: undefined, Edit: "Row" })
+    expect(
+      await agent.act({ steps: [{ ref: "Email", action: "press" }] })
+    ).toMatchObject({ ok: true })
+    expect(pressed).toEqual(["Email"])
   })
 
   test("a component that leaves and comes back, like a tab's, keeps its ref", () => {
@@ -1816,7 +2216,7 @@ describe("agent act", () => {
       steps: [{ ref: "resume", action: "setChecked", args: [true] }],
     })
     expect(outcome.error?.message).toBe(
-      `"resume" names 2 components: ${refs.join(", ")}. Use a ref.`
+      `"resume" names 2 components: ${refs.join(", ")}. Use a ref. A page tells them apart with a word in one label the other lacks, like a verb or the row's name.`
     )
   })
 
@@ -1843,9 +2243,42 @@ describe("agent act", () => {
       steps: [{ ref: "Jane Doe", action: "setChecked", args: [true] }],
     })
     expect(outcome.error?.message).toMatch(
-      /"Jane Doe" names 2 components: c\d+ Admin \(Jane Doe jane@acme\.com\), c\d+ Jane Doe\. Use a ref\./
+      /"Jane Doe" names 2 components: c\d+ Admin \(Jane Doe jane@acme\.com\), c\d+ Jane Doe\. Use a ref\. A page tells them apart with a word in one label the other lacks, like a verb or the row's name\./
     )
     expect([jane.get().checked, other.get().checked]).toEqual([false, false])
+  })
+
+  test("an open component whose label only holds the words doesn't beat the exact label", async () => {
+    const agent = createAgent()
+    const el = document.body.appendChild(document.createElement("button"))
+    el.textContent = "System"
+    const pressed = vi.fn()
+    el.addEventListener("click", pressed)
+    const own = button({ id: "system" })
+    const row = collapsible({ id: "tool-call", defaultOpen: true })
+    const root = document.body.appendChild(document.createElement("div"))
+    root.setAttribute("aria-label", "Read live-system.png")
+    const trigger = root.appendChild(document.createElement("button"))
+    trigger.textContent = "read live-system.png"
+    const panel = root.appendChild(
+      Object.assign(document.createElement("div"), {
+        textContent: "image",
+        getAnimations: () => [],
+      })
+    )
+    cleanups.push(
+      bind(own.part("root"), el),
+      bind(row.part("root"), root),
+      bind(row.part("trigger"), trigger),
+      bind(row.part("panel"), panel),
+      () => [own, row].forEach((instance) => instance.destroy())
+    )
+    const outcome = await agent.act({
+      steps: [{ ref: "System", action: "press" }],
+    })
+    expect(outcome.error?.message).toMatch(/"System" names 2 components/)
+    expect(pressed).not.toHaveBeenCalled()
+    expect(row.get().open).toBe(true)
   })
 
   test("a label that matches exactly still wins when nothing else holds its words", async () => {
@@ -1885,6 +2318,80 @@ describe("agent act", () => {
       steps: [{ ref: "Deploy failures", action: "setChecked", args: [true] }],
     })
     expect(outcome.error?.message).toMatch(/names 2 components/)
+  })
+
+  test("a press by label on a Button that opens a tooltip and a menu presses the Button", async () => {
+    const agent = createAgent()
+    const el = document.body.appendChild(document.createElement("button"))
+    el.setAttribute("aria-label", "Account")
+    const clicked = vi.fn()
+    el.addEventListener("click", clicked)
+    const own = button({ id: "account" })
+    const hint = tooltip({ id: "account-hint" })
+    const actions = menu({ id: "account-menu" })
+    cleanups.push(
+      bind(own.part("root"), el),
+      bind(hint.part("trigger"), el),
+      bind(actions.part("trigger"), el),
+      () => [own, hint, actions].forEach((instance) => instance.destroy())
+    )
+    const outcome = await agent.act({
+      steps: [{ ref: "Account", action: "press" }],
+    })
+    expect(outcome.ok, outcome.error?.message).toBe(true)
+    expect(clicked).toHaveBeenCalledTimes(1)
+  })
+
+  test("the snapshot leaves out a closed tooltip whose trigger is a listed Button", () => {
+    const agent = createAgent()
+    const el = document.body.appendChild(document.createElement("button"))
+    el.setAttribute("aria-label", "Account")
+    const plain = document.body.appendChild(document.createElement("button"))
+    plain.setAttribute("aria-label", "Help")
+    const own = button({ id: "account" })
+    const hint = tooltip({ id: "account-hint" })
+    const help = tooltip({ id: "help-hint" })
+    cleanups.push(
+      bind(own.part("root"), el),
+      bind(hint.part("trigger"), el),
+      bind(help.part("trigger"), plain),
+      () => [own, hint, help].forEach((instance) => instance.destroy())
+    )
+    expect(
+      agent
+        .snapshot()
+        .filter((component) => !component.offPage)
+        .map(({ component, label }) => [component, label])
+    ).toEqual([
+      ["button", "Account"],
+      ["tooltip", "Help"],
+    ])
+  })
+
+  test("a press with the text of a button in the dialog a Button opens is on the dialog", async () => {
+    const agent = createAgent()
+    const el = document.body.appendChild(document.createElement("button"))
+    el.textContent = "Delete project"
+    const content = document.body.appendChild(document.createElement("div"))
+    const remove = content.appendChild(document.createElement("button"))
+    remove.textContent = "Delete forever"
+    const clicked = vi.fn()
+    remove.addEventListener("click", clicked)
+    const own = button({ id: "delete" })
+    const confirm = dialog({ id: "delete-dialog" })
+    cleanups.push(
+      bind(own.part("root"), el),
+      bind(confirm.part("trigger"), el),
+      bind(confirm.part("content"), content),
+      () => [own, confirm].forEach((instance) => instance.destroy())
+    )
+    const outcome = await agent.act({
+      steps: [
+        { ref: "Delete project", action: "press", args: ["Delete forever"] },
+      ],
+    })
+    expect(outcome.ok, outcome.error?.message).toBe(true)
+    expect(clicked).toHaveBeenCalledTimes(1)
   })
 
   test("setValue takes an item's label as well as its value", async () => {
@@ -2006,6 +2513,25 @@ describe("agent act", () => {
       steps: [{ ref: "Data retention", action: "setValue", args: ["a lot"] }],
     })
     expect(outcome.error?.message).toMatch(/takes a number/)
+  })
+
+  test("a number field refuses text with grouped digits, which would read as the first group", async () => {
+    const agent = createAgent()
+    const instance = numberInput({ id: "price", defaultValue: 10 })
+    const el = document.body.appendChild(document.createElement("input"))
+    el.setAttribute("aria-label", "Price")
+    cleanups.push(bind(instance.part("control"), el), () => instance.destroy())
+    for (const text of ["1,499.5", "1 499", "1.499,5"]) {
+      const outcome = await agent.act({
+        steps: [{ ref: "Price", action: "setValue", args: [text] }],
+      })
+      expect(outcome.error?.message).toMatch(/takes a number/)
+    }
+    expect(instance.get().value).toBe(10)
+    await agent.act({
+      steps: [{ ref: "Price", action: "setValue", args: ["1499"] }],
+    })
+    expect(instance.get().value).toBe(1499)
   })
 
   test("a select with a few items shows them", () => {
@@ -2602,6 +3128,40 @@ describe("a primitive's agent key", () => {
     expect(instance.get()).toMatchObject({ value: 42 })
   })
 
+  test("an input in a group with a clear button is one input, and clears by its label", async () => {
+    const agent = createAgent()
+    const field = input({ id: "website", defaultValue: "example.com" })
+    const group = inputGroup({ id: "website-group" })
+    const label = document.createElement("label")
+    label.htmlFor = "website"
+    label.textContent = "Website"
+    const wrapper = document.createElement("div")
+    const el = document.createElement("input")
+    el.id = "website"
+    const clear = document.createElement("button")
+    clear.setAttribute("aria-label", "Clear website")
+    wrapper.append(el, clear)
+    document.body.append(label, wrapper)
+    cleanups.push(
+      bind(group.part("group"), wrapper),
+      bind(field.part("root"), el),
+      bind(group.part("clear"), clear),
+      () => group.destroy(),
+      () => field.destroy()
+    )
+    await Promise.resolve()
+    expect(
+      agent.snapshot().filter((component) => !component.offPage)
+    ).toMatchObject([
+      { component: "input", label: "Website", actions: ["setValue", "clear"] },
+    ])
+    const outcome = await agent.act({
+      steps: [{ ref: "Website", action: "clear" }],
+    })
+    expect(outcome.error).toBeUndefined()
+    expect(el.value).toBe("")
+  })
+
   test("shown hides it from the agent while it returns false", () => {
     const agent = createAgent()
     mount(
@@ -2622,6 +3182,20 @@ describe("a primitive's agent key", () => {
     expect(
       agent.snapshot().map((component) => component.component)
     ).not.toContain("separator")
+  })
+
+  test("a toast region is listed only while it holds a toast", () => {
+    const agent = createAgent()
+    const toast = createToaster({ overlays: createOverlays() })
+    const instance = toastRegion({ id: "toasts", toaster: toast })
+    const el = document.createElement("div")
+    document.body.append(el)
+    cleanups.push(bind(instance.part("region"), el), () => instance.destroy())
+    const listed = () =>
+      agent.snapshot().map((component) => component.component)
+    expect(listed()).not.toContain("toast")
+    toast("Saved")
+    expect(listed()).toContain("toast")
   })
 })
 

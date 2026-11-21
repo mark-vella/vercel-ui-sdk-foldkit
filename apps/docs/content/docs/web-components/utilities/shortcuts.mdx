@@ -49,11 +49,11 @@ Call `disconnect()` when removing this view. `registerShortcut` returns the func
 
 `formatShortcut` produces display text for the current platform. `ariaKeyshortcuts` produces the matching `aria-keyshortcuts` value. The example hides the visual hint from screen readers because the button already exposes the shortcut.
 
-Format browser-specific hints after the page loads. Compare the original keys, not the formatted display text.
+Format browser-specific hints after the page loads. The text keeps its left-to-right order on a right-to-left page, because two invisible characters wrap it. Compare the original keys, not the formatted display text.
 
 ## While Someone Is Typing
 
-Shortcuts with Command, Control, or Option can run in text fields. Plain letters and other keys stay available for typing. Set `allowInInput: true` when a shortcut should work there too, such as Escape to clear a search.
+Shortcuts with Command, Control, or Option can run in text fields. Plain letters and other keys stay available for typing. Set `allowInInput: true` when a shortcut should work there too, such as Escape to clear a search. A shortcut runs once per press. Set `repeat: true` to keep it running while the keys are held, like `j` moving down a list.
 
 ## Limit a Shortcut to an Area
 

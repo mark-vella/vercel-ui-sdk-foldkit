@@ -21,7 +21,11 @@ import {
 import type { CalendarOptions } from "../calendar/calendar"
 import { formatDate } from "../../foundation/date/format"
 import { parseDate } from "../../foundation/date/parse"
-import { isISODate, type ISODate } from "../../foundation/date/plain-date"
+import {
+  clampDate,
+  isISODate,
+  type ISODate,
+} from "../../foundation/date/plain-date"
 import { formInternals } from "../../foundation/forms/form"
 import { initialApple } from "../../foundation/platform/platform"
 import { deriveOpen } from "../../foundation/popups/popup"
@@ -42,6 +46,7 @@ import type {
   DatePickerValue,
   DatePickerValueChangeReason,
 } from "./date-picker"
+import { keepsValueOnReset } from "../../foundation/forms/value"
 
 type State = PopupState &
   CalendarModelState & {
@@ -157,6 +162,40 @@ function datePickerApiBody(
     },
   })
   const { setValue, setMonth, reveal } = calendar.internal
+
+  function showValue() {
+    const [first] = selectedDates(store.get().value)
+    if (first) {
+      reveal(first, "imperative")
+    }
+  }
+
+  let awaited = false
+  let last = store.get().value
+  let opened = store.get().open
+  // With nothing selected, an open goes back to the month the picker started on, like `defaultMonth`.
+  const firstMonth = store.get().month
+  store.subscribe(() => {
+    const state = store.get()
+    // Each open shows the selected date, wherever browsing left the months.
+    if (state.open !== opened) {
+      opened = state.open
+      const [date] = selectedDates(state.value)
+      if (opened && date) {
+        reveal(clampDate(date, state.min, state.max), "imperative")
+      } else if (opened && state.month !== firstMonth) {
+        setMonth(firstMonth, "imperative")
+      }
+    }
+    if (state.value === last) {
+      return
+    }
+    last = state.value
+    if (awaited) {
+      awaited = false
+      showValue()
+    }
+  })
 
   // The trigger, or without one, the input that holds the start.
   const triggerElement = () =>
@@ -307,10 +346,10 @@ function datePickerApiBody(
     event?: Event
   ) {
     const state = store.get()
-    const normalized = normalizeValue(state.mode, value) as DatePickerValue
-    if (!isPickable(state, normalized)) {
+    if (!isPickable(state, value)) {
       return false
     }
+    const normalized = normalizeValue(state.mode, value) as DatePickerValue
     store.set({ anchor: null, hover: null })
     clearDrafts()
     const changed = setValue(normalized, reason, event)
@@ -322,6 +361,10 @@ function datePickerApiBody(
   }
 
   function reset() {
+    const { value, defaultValue } = context.options()
+    if (keepsValueOnReset(value, defaultValue)) {
+      return
+    }
     store.set({ anchor: null, hover: null })
     clearDrafts()
     setValue(store.get().initial, "reset")
@@ -351,19 +394,21 @@ function datePickerApiBody(
         event,
       }: DatePickerChangeOptions<DatePickerValueChangeReason> = {}
     ) => {
-      if (!isPickable(store.get(), normalizeValue(store.get().mode, value))) {
+      if (!isPickable(store.get(), value)) {
         return false
       }
       store.set({ anchor: null, hover: null })
+      const before = store.get().value
       const result = setValue(value, reason, event)
-      // The calendar turns to a date set from code, as it does to a typed one.
-      const [first] = selectedDates(store.get().value)
-      if (
-        first &&
-        valueKey(store.get().value) ===
-          valueKey(normalizeValue(store.get().mode, value))
-      ) {
-        reveal(first, "imperative")
+      // The calendar turns to a date set from code, as it does to a typed one:
+      // to the value now held, or for a controlled one, to the value its
+      // owner passes back.
+      const held = store.get().value
+      const asked = normalizeValue(store.get().mode, value)
+      if (held !== before || valueKey(held) === valueKey(asked)) {
+        showValue()
+      } else if (result && context.options().value !== undefined) {
+        awaited = true
       }
       return result
     },

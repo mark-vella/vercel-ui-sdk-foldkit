@@ -88,14 +88,13 @@ function freezeScroller(doc: Document) {
   const restores = Object.entries(styles).map(([name, value]) =>
     setStyle(scroller, name, value)
   )
-  // A public styling hook: fixed elements, like a header, can pad themselves by it.
-  restores.push(
-    setStyle(
-      doc.documentElement,
-      "--scrollbar-width",
-      `${Math.max(0, gutter)}px`
+  // A styling hook: a fixed header can pad itself by `var(--scrollbar-width, 0px)`.
+  // Without a gutter it stays unset, since changing it restyles the whole page.
+  if (gutter > 0) {
+    restores.push(
+      setStyle(doc.documentElement, "--scrollbar-width", `${gutter}px`)
     )
-  )
+  }
   return () => restores.forEach((restore) => restore())
 }
 
@@ -253,8 +252,9 @@ function guardTouch(modal: HTMLElement) {
   }
 }
 
+// A carousel's slides are live, but they are page content, so they go inert with the page.
 const liveRegions =
-  '[aria-live]:not([aria-live="off"]),[role="status"],[role="alert"],[role="log"],output'
+  '[aria-live]:not([aria-live="off"]):not([data-slot="carousel-content"]),[role="status"],[role="alert"],[role="log"],output'
 
 function parentOf(node: Node) {
   const parent = node.parentNode

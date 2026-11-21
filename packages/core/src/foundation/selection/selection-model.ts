@@ -68,10 +68,19 @@ function createKeySelection<Reason extends string>(config: {
       }
     },
     anchor: () => anchor?.key ?? null,
+    setAnchor(key: string | null) {
+      anchor = key === null ? null : { key, base: [...keys()] }
+    },
     resetAnchor() {
       anchor = null
     },
   }
+}
+
+// Outside state may hand the same keys back as a new array, or in another order.
+function sameMembers(a: readonly string[], b: readonly string[]) {
+  const members = new Set(b)
+  return a.length === b.length && a.every((key) => members.has(key))
 }
 
 /**
@@ -157,8 +166,12 @@ function createSelection<
       if (current === previous) {
         return
       }
+      const kept = sameMembers(current, previous)
       previous = current
-      const own = requested !== null && isSameKeys(requested, current)
+      if (kept) {
+        return
+      }
+      const own = requested !== null && sameMembers(requested, current)
       requested = null
       if (!own || !current.length) {
         model.resetAnchor()
@@ -212,6 +225,11 @@ function createSelection<
     },
     /** The key ranges start from, or `null`. */
     anchor: model.anchor,
+    /**
+     * Starts the next range at `key` without changing the selection, like when
+     * arrow keys move focus but don't select. The range keeps what's selected now. `null` clears it.
+     */
+    setAnchor: model.setAnchor,
   }
 }
 

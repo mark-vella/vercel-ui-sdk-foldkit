@@ -6,6 +6,7 @@ import {
   formatGaugeValue,
   indicatorStyle,
   labelId,
+  labelledBy,
   percentBetween,
   roundPercent,
   type GaugeOptions,
@@ -13,6 +14,7 @@ import {
 } from "../../foundation/gauge/gauge"
 import { dev } from "#dev"
 import { checkName } from "#name-check"
+import { flagWhileBound } from "../../foundation/kernel/bound-keys"
 import { css } from "../../foundation/kernel/inline-style"
 import { bindPageLocale } from "../../foundation/text/locale"
 import { definePrimitive } from "../../foundation/kernel/primitive"
@@ -66,6 +68,7 @@ type State = GaugeSettings & {
   value: number | null
   // How many Label parts are on the page. Any of them names the bar.
   labels: number
+  bound: boolean
 }
 
 const valueOf = (options: ProgressOptions) =>
@@ -123,6 +126,7 @@ const progressPrimitive = /* @__PURE__ */ definePrimitive({
   state: (options: ProgressOptions): State => ({
     ...settings(options),
     labels: 0,
+    bound: false,
     pageLocale: null,
   }),
   sync: settings,
@@ -137,7 +141,7 @@ const progressPrimitive = /* @__PURE__ */ definePrimitive({
         const percent = percentOf(state)
         return {
           ...gaugeAria(state.value, state),
-          "aria-labelledby": state.labels ? labelId(id) : undefined,
+          "aria-labelledby": labelledBy(state, id),
           ...statusAttrs(state),
           // For anything else that should follow the value, like a gradient stop.
           style:
@@ -152,6 +156,7 @@ const progressPrimitive = /* @__PURE__ */ definePrimitive({
         if (dev) {
           checkName(el, "Progress", { component: "progress", id })
         }
+        return flagWhileBound(store, "bound")
       },
     }),
     track: slot<{}, ProgressState>({
@@ -171,14 +176,14 @@ const progressPrimitive = /* @__PURE__ */ definePrimitive({
       attrs: (state, { id }) => ({ id: labelId(id), ...statusAttrs(state) }),
       bind: (_, { api }) => api.internal.label(),
     }),
-    // The formatted value. Its text isn't announced on its own: a progressbar's
-    // content is presentational, and the bar reads the value through `aria-valuetext`.
+    // The bar reads the value through `aria-valuetext`. Chromium still exposes a
+    // progressbar's text, so the visible value is hidden to keep it from being read twice.
     value: slot<{}, ProgressValueState>({
       state: (state) => ({
         ...progressState(state),
         text: formatGaugeValue(state.value, state),
       }),
-      attrs: statusAttrs,
+      attrs: (state) => ({ ...statusAttrs(state), "aria-hidden": "true" }),
     }),
   }),
 })

@@ -49,7 +49,8 @@ function dialogParts() {
   const params = new URLSearchParams(location.search)
   return {
     title: !params.has("untitled"),
-    nested: params.has("nested"),
+    nested: params.has("nested") || params.has("nested-open"),
+    nestedOpen: params.has("nested-open"),
     removable: params.has("removable"),
     form: params.has("form"),
     long: params.has("long"),
@@ -71,7 +72,10 @@ function dialogOptions() {
         modal === "trap-focus" ? ("trap-focus" as const) : modal === "true",
     }),
     ...(params.get("outside") === "false" && { closeOnOutsidePress: false }),
-    ...(container && { container: document.getElementById(container) }),
+    ...(container &&
+      !params.has("inline") && {
+        container: document.getElementById(container),
+      }),
     ...presentationOption(),
   }
 }
@@ -86,7 +90,7 @@ function alertDialogOptions() {
   }
 }
 
-// Focus options for the dialog's content part: ?initialFocus=content|none&finalFocus=none.
+// Options for the dialog's content part: ?initialFocus=content|none&finalFocus=none&inline.
 function dialogContentOptions() {
   const params = new URLSearchParams(location.search)
   const initial = params.get("initialFocus")
@@ -94,6 +98,7 @@ function dialogContentOptions() {
   return {
     ...(initial && { initialFocus: initial as "content" | "none" }),
     ...(final && { finalFocus: final as "none" }),
+    ...(params.has("inline") && { inline: true }),
   }
 }
 

@@ -28,6 +28,9 @@ export {
   createFilteredListbox,
   filterAttribute,
   flattenData,
+  highlightable,
+  highlightedValue,
+  highlightFromCode,
   itemKey,
   type Listbox,
   type ListData,
@@ -43,7 +46,7 @@ export {
   toListItem,
 } from "./listbox"
 export { createListboxEngine, type ListFiltering } from "./listbox-engine"
-export { listKeyDown, listStep } from "./listbox-keyboard"
+export { listKeyDown, listStep, PAGE, pagedElsewhere } from "./listbox-keyboard"
 export { isSelectAll, optionId } from "./listbox-keys"
 export { keepListing, type Listing, noListing } from "./listbox-listing"
 export {
@@ -70,6 +73,7 @@ export {
   valueInputPart,
   warnIfUnnamed,
 } from "./listbox-parts"
+export { bindFieldName, type FieldName, listName } from "./field-name"
 export {
   bindListContent,
   inputState,
@@ -92,6 +96,7 @@ export { type ListSelectAllState, selectAllFeature } from "./listbox-select-all"
 export {
   createValueSelection,
   formatLabels,
+  type ItemsOf,
   listOf,
   type ValueSelection,
 } from "./listbox-value"

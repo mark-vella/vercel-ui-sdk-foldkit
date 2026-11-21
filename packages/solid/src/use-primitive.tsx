@@ -32,6 +32,7 @@ import {
 import { dynamic, isServer, type JSX, type ValidComponent } from "@solidjs/web"
 import {
   $PROXY,
+  children,
   createContext,
   createEffect,
   createMemo,
@@ -411,6 +412,22 @@ type PrimitiveHandle<P extends Primitive> = {
 
 const noProps = () => ({})
 
+type PartRef = (el: HTMLElement | null) => void
+
+// Two items can trade keys in one flush, like a list reversed in place, so a
+// part lets go only of the element this item handed it.
+const holders = new WeakMap<PartRef, HTMLElement>()
+const hand = (bound: PartRef, el: HTMLElement) => {
+  holders.set(bound, el)
+  bound(el)
+}
+const release = (bound: PartRef, el: HTMLElement | null) => {
+  if (holders.get(bound) === el) {
+    holders.delete(bound)
+    bound(null)
+  }
+}
+
 /**
  * Creates an instance of a primitive for this component, keeps its options
  * current, and destroys it when the component unmounts. Pass the options as a
@@ -505,17 +522,20 @@ function usePrimitive<P extends Primitive>(
         partHandlers(untrack(() => instance.part(name, props())))
       )) {
         const prop = propOf(type)
-        handlers[prop] = (event) => {
-          callHandler(user[prop], event)
-          if (!event.defaultPrevented) {
-            ;(
-              partHandlers(instance.part(name, props())) as Record<
-                string,
-                (event: Event) => void
-              >
-            )[type]?.(event)
-          }
-        }
+        // Untracked, since an event can fire inside another component's body,
+        // like one that moves focus, and Solid would blame that body's reads.
+        handlers[prop] = (event) =>
+          untrack(() => {
+            callHandler(user[prop], event)
+            if (!event.defaultPrevented) {
+              ;(
+                partHandlers(instance.part(name, props())) as Record<
+                  string,
+                  (event: Event) => void
+                >
+              )[type]?.(event)
+            }
+          })
       }
       // Solid runs refs before the element is in the document, and parts
       // measure when they bind. So a disconnected element binds once the flush
@@ -532,7 +552,7 @@ function usePrimitive<P extends Primitive>(
       )
       const attach = (el: HTMLElement) => {
         attached = el
-        bound(el)
+        hand(bound, el)
       }
       // While hydrating, every element is connected already, but its
       // attributes and children render after the ref, so a part that reads
@@ -573,17 +593,17 @@ function usePrimitive<P extends Primitive>(
           if (next === bound) {
             return
           }
-          bound(null)
+          release(bound, attached)
           bound = next
           if (attached) {
-            bound(attached)
+            hand(bound, attached)
           }
         },
         { name: `${name} rebind` }
       )
       onCleanup(() => {
         if (attached) {
-          bound(null)
+          release(bound, attached)
         }
         element = attached = null
       })
@@ -609,6 +629,18 @@ function usePrimitive<P extends Primitive>(
     },
   }
   return handle
+}
+
+// A pending controlled input, like an async `open`, suspends the root here.
+// Without a scope of its own, Solid makes the component above it again. The
+// label keeps Solid's strict read check on in the body, as in any component.
+function rootScope<Root extends (props: never) => JSX.Element>(root: Root) {
+  const render = root as unknown as (props: unknown) => JSX.Element
+  const label = `<${root.name || "Root"}>`
+  const scoped = (props: unknown) =>
+    createMemo(() => untrack(() => render(props), label), { name: root.name })
+  Object.defineProperty(scoped, "name", { value: root.name })
+  return scoped as unknown as Root
 }
 
 /**
@@ -1177,7 +1209,7 @@ function createParts<
 
   const rootTag = (tags as Record<string, Tag>).root
   const rootProps = schema.slots.root ?? {}
-  parts.Root = (props) => {
+  parts.Root = rootScope((props) => {
     const handle = usePrimitive(
       primitive,
       () => pick(props, schema.options) as OptionsOf<P>
@@ -1193,7 +1225,7 @@ function createParts<
       )
     }
     return providePrimitive(handle, () => props.children)
-  }
+  })
 
   for (const [slot, tag] of Object.entries(tags as Record<string, Tag>)) {
     if (slot === "root") {
@@ -1258,10 +1290,45 @@ function createParts<
   return parts as unknown as Parts<P, Tags>
 }
 
+// Whether a part among the children said it's there, like a data select's
+// own content. Plain, so the render that wrote it reads it, on the server too,
+// where writing a signal is deprecated. The signal carries later changes.
+function createChildFlag() {
+  let present = false
+  const [version, setVersion] = createSignal(0, { ownedWrite: true })
+  return [
+    () => {
+      if (!isServer) {
+        version()
+      }
+      return present
+    },
+    (next: boolean) => {
+      present = next
+      if (!isServer) {
+        setVersion((count) => count + 1)
+      }
+    },
+  ] as const
+}
+
+// The children of a root that renders a part itself unless one is among them,
+// and whether one is. They resolve before the answer, since a `Show` after
+// them reads its condition as it's made, before the server renders them.
+function ownChildren(
+  render: (register: (present: boolean) => void) => JSX.Element
+) {
+  const [present, register] = createChildFlag()
+  const resolved = children(() => render(register))
+  return [resolved, () => (resolved(), present())] as const
+}
+
 export {
   callHandler,
+  createChildFlag,
   createParts,
   type GenericPartComponent,
+  ownChildren,
   type PartComponent,
   type PartProps,
   type Parts,
@@ -1271,6 +1338,7 @@ export {
   type RenderProp,
   renderAs,
   renderStatic,
+  rootScope,
   toSolidProps,
   useAround,
   useHandle,

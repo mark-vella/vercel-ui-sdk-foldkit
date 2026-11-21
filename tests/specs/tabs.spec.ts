@@ -412,6 +412,32 @@ test.describe("indicator", () => {
     await expect.poll(() => coversTab(page, "Notifications")).toBe(true)
   })
 
+  test("the first move animates when styles skip transitions for the first placement", async ({
+    page,
+    open,
+  }) => {
+    await open("tabs")
+    await expect.poll(() => coversTab(page, "Account")).toBe(true)
+    await page.addStyleTag({
+      content: `
+        [data-slot="tabs-indicator"] {
+          transition: translate 5s, width 5s, left 5s !important;
+        }
+        [data-slot="tabs-indicator"][data-activation-direction="none"] {
+          transition: none !important;
+        }
+      `,
+    })
+    await tabNamed(page, "Notifications").click()
+    await expect
+      .poll(() =>
+        page
+          .locator('[data-slot="tabs-indicator"]')
+          .evaluate((el) => el.getAnimations().length)
+      )
+      .toBeGreaterThan(0)
+  })
+
   test("the indicator follows the selected tab when it resizes", async ({
     page,
     open,
@@ -522,5 +548,50 @@ test.describe("animation", () => {
     await tabNamed(page, "Account").click()
     await expect(panelNamed(page, "Account")).toBeVisible()
     await expect(page.locator('[role="tabpanel"]:not([hidden])')).toHaveCount(1)
+  })
+})
+
+test.describe("a list that scrolls", () => {
+  test.beforeEach(async ({ open, page }) => {
+    await open("tabs")
+    await page.getByRole("tablist").evaluate((list) => {
+      list.style.cssText += ";display:flex;width:180px;overflow-x:auto"
+      for (const tab of list.querySelectorAll<HTMLElement>("[role=tab]")) {
+        tab.style.cssText += ";flex:none;width:120px;box-sizing:border-box"
+      }
+    })
+  })
+
+  const shown = (page: Parameters<typeof tabNamed>[0], name: string) =>
+    tabNamed(page, name).evaluate((tab) => {
+      const list = tab
+        .closest<HTMLElement>("[role=tablist]")!
+        .getBoundingClientRect()
+      const box = tab.getBoundingClientRect()
+      return box.left >= list.left - 1 && box.right <= list.right + 1
+    })
+
+  test("a click on a half-hidden tab scrolls all of it into view", async ({
+    page,
+  }) => {
+    expect(await shown(page, "Password")).toBe(false)
+    await tabNamed(page, "Password").click({ position: { x: 10, y: 10 } })
+    await expect(tabNamed(page, "Password")).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
+    await expect.poll(() => shown(page, "Password")).toBe(true)
+  })
+
+  test("an arrow key to a half-hidden tab scrolls all of it into view", async ({
+    page,
+  }) => {
+    await tabNamed(page, "Account").focus()
+    await page.keyboard.press("ArrowRight")
+    await expect(tabNamed(page, "Password")).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
+    await expect.poll(() => shown(page, "Password")).toBe(true)
   })
 })

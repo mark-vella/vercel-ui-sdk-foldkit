@@ -30,6 +30,7 @@ import {
 import { FieldContext, type FieldContextValue } from "./field-context"
 import {
   renderStatic,
+  rootScope,
   usePart,
   usePrimitive,
   type PartProps,
@@ -81,7 +82,9 @@ function outside(
  * Ties a form control to its label, description and error messages.
  * @stable
  */
-function Field(props: FieldOptions & PartProps<"div", FieldState>) {
+const Field = /* @__PURE__ */ rootScope(function Field(
+  props: FieldOptions & PartProps<"div", FieldState>
+) {
   const field = usePrimitive(fieldPrimitive, () => ({
     name: props.name,
     disabled: props.disabled,
@@ -102,7 +105,7 @@ function Field(props: FieldOptions & PartProps<"div", FieldState>) {
       </DescribedContext>
     </FieldContext>
   )
-}
+})
 
 /**
  * The field's label, which names its control. Outside a Field it's a plain
@@ -130,6 +133,7 @@ function FieldLabel(props: PartProps<"label", FieldState>) {
  */
 function FieldDescription(props: PartProps<"p", FieldDescriptionState>) {
   const described = useContext(DescribedContext)
+  const made = createUniqueId()
   if (!described) {
     return outside("description", "p", props)
   }
@@ -139,7 +143,7 @@ function FieldDescription(props: PartProps<"p", FieldDescriptionState>) {
   return usePart(
     owner,
     "description",
-    () => ({ id: props.id as string | undefined }),
+    () => ({ id: props.id as string | undefined, value: made }),
     props,
     "p"
   )
@@ -167,12 +171,11 @@ function FieldError(
       </Show>
     )
   }
-  // Only an error with `match` needs an id of its own. One without takes the
-  // field's, which the control points at before the field binds.
+  // Each error is its own part, keyed by a made value. Core gives the first one
+  // that shows the id the control points at before the field binds.
   const error = () => ({
-    id:
-      (props.id as string | undefined) ??
-      (props.match === undefined ? undefined : made),
+    id: props.id as string | undefined,
+    value: made,
     match: props.match,
   })
   return usePart(field, "error", error, rest, "div")
@@ -203,7 +206,7 @@ function FieldControl(props: PartProps<"input", FieldState>) {
  * A native <fieldset>, so `disabled` disables every control inside it.
  * @stable
  */
-function FieldSet(
+const FieldSet = /* @__PURE__ */ rootScope(function FieldSet(
   props: FieldSetOptions &
     Omit<PartProps<"fieldset", FieldSetState>, "disabled">
 ) {
@@ -219,7 +222,7 @@ function FieldSet(
       </DescribedContext>
     </FieldSetContext>
   )
-}
+})
 
 /**
  * Names the field set. Keep it the set's first child, where a <legend> names it natively.
@@ -243,7 +246,9 @@ function FieldLegend(props: PartProps<"legend", FieldSetState>) {
  * Lays fields out. It has no role: a FieldSet is what names and disables a group.
  * @stable
  */
-function FieldGroup(props: PartProps<"div">) {
+const FieldGroup = /* @__PURE__ */ rootScope(function FieldGroup(
+  props: PartProps<"div">
+) {
   return usePart(
     usePrimitive(fieldGroupPrimitive, () => ({})),
     "group",
@@ -251,7 +256,7 @@ function FieldGroup(props: PartProps<"div">) {
     props,
     "div"
   )
-}
+})
 
 export {
   Field,

@@ -12,6 +12,7 @@ import { listbox } from "../src/components/listbox/listbox-root"
 import { menu } from "../src/components/menu/menu"
 import { popover } from "../src/components/popover/popover"
 import { radioGroup } from "../src/components/radio/radio"
+import { select } from "../src/components/select/select"
 import { slider } from "../src/components/slider/slider"
 import { switchPrimitive } from "../src/components/switch/switch"
 import { tabs } from "../src/components/tabs/tabs"
@@ -19,6 +20,7 @@ import { toolbar } from "../src/components/toolbar/toolbar"
 import { tree } from "../src/components/tree/tree"
 import { danglingReferences } from "../src/testing/aria"
 import { checkPattern } from "../src/testing/check-pattern"
+import { keys } from "../src/testing/input"
 import { mount } from "../src/testing/mount"
 import { popupOf, triggerOf } from "../src/testing/pattern-context"
 
@@ -105,6 +107,26 @@ describe("our primitives pass", () => {
     expect(listView.state.value).toEqual(["cherry"])
   })
 
+  test("the open list of a select, which its trigger owns", async () => {
+    const selectView = view(
+      mount(
+        select,
+        { defaultValue: "banana", defaultOpen: true },
+        `<root>
+          <trigger aria-label="Fruit"><value></value></trigger>
+          <content>
+            <item value="apple">Apple</item>
+            <item value="banana">Banana</item>
+            <item value="cherry">Cherry</item>
+          </content>
+        </root>`
+      )
+    )
+    await checkPattern(selectView.part("content")!, "listbox")
+    expect(selectView.state.value).toBe("banana")
+    expect(selectView.state.open).toBe(true)
+  })
+
   test("menu", async () => {
     const menuView = view(
       mount(
@@ -151,6 +173,20 @@ describe("our primitives pass", () => {
     )
     await checkPattern(radioView.root, "radio-group")
     expect(radioView.state.value).toBe("m")
+  })
+
+  test("radio group with the hidden native radios a form needs", async () => {
+    const radioView = view(
+      mount(
+        radioGroup,
+        { defaultValue: "m", name: "size" },
+        `<group aria-label="Size">
+          <root value="s">Small</root><input value="s"></input>
+          <root value="m">Medium</root><input value="m"></input>
+        </group>`
+      )
+    )
+    await checkPattern(radioView.root, "radio-group")
   })
 
   test("toolbar", async () => {
@@ -262,6 +298,48 @@ describe("our primitives pass", () => {
     await checkPattern(sliderView.root, "slider")
   })
 
+  test("read-only controls, which take focus and keep their state", async () => {
+    const switchView = view(
+      mount(
+        switchPrimitive,
+        { readOnly: true, defaultChecked: true },
+        `<root aria-label="Wi-Fi"><thumb></thumb></root>`
+      )
+    )
+    await checkPattern(switchView.root, "switch")
+    const checkboxView = view(
+      mount(
+        checkbox,
+        { readOnly: true },
+        `<root aria-label="Accept"><indicator></indicator></root>`
+      )
+    )
+    await checkPattern(checkboxView.root, "checkbox")
+    const sliderView = view(
+      mount(
+        slider,
+        { readOnly: true, defaultValue: 30 },
+        `<root aria-label="Volume">
+          <control><track><indicator></indicator><thumb><thumb-input aria-label="Volume"></thumb-input></thumb></track></control>
+        </root>`
+      )
+    )
+    await checkPattern(sliderView.root, "slider")
+    const radioView = view(
+      mount(
+        radioGroup,
+        { readOnly: true, defaultValue: "m" },
+        `<group aria-label="Size">
+          <root value="s">Small</root>
+          <root value="m">Medium</root>
+          <root value="l">Large</root>
+        </group>`
+      )
+    )
+    await checkPattern(radioView.root, "radio-group")
+    expect(radioView.state.value).toBe("m")
+  })
+
   test("a non-modal popover passes as a dialog without aria-modal", async () => {
     const popoverView = view(
       mount(
@@ -277,6 +355,29 @@ describe("our primitives pass", () => {
     await popoverView.click(popoverView.part("trigger")!)
     await checkPattern(popoverView.root, "dialog")
   })
+
+  test.each([
+    ["popover", popover],
+    ["dialog", dialog],
+  ])(
+    "a %s that only traps focus passes as a dialog without aria-modal",
+    async (_name, primitive) => {
+      const trapView = view(
+        mount(
+          primitive as typeof popover,
+          { modal: "trap-focus" },
+          `<div>
+            <trigger>Share</trigger>
+            <content><title>Share</title><button>Copy link</button><close>Close</close></content>
+            <button>After</button>
+          </div>`
+        )
+      )
+      await trapView.click(trapView.part("trigger")!)
+      await checkPattern(trapView.root, "dialog")
+      expect(trapView.part("content")!.hasAttribute("aria-modal")).toBe(false)
+    }
+  )
 
   test("dialog", async () => {
     const dialogView = view(
@@ -601,6 +702,64 @@ test("a native radio group passes when styles hide its first radio, which Tab sk
   await expect(checkPattern(root, "radio-group")).resolves.toBeUndefined()
 })
 
+test("a native range input passes as a slider, right to left too", async () => {
+  for (const dir of ["ltr", "rtl"]) {
+    const root = render(
+      `<label dir="${dir}">Volume <input type="range" min="0" max="10" value="5"></label>`
+    )
+    await expect(
+      checkPattern(root.querySelector("input")!, "slider")
+    ).resolves.toBeUndefined()
+    root.parentElement!.remove()
+  }
+})
+
+test("a native radio group passes, its arrows moving and checking the next radio", async () => {
+  const root = render(`
+    <div role="radiogroup" aria-label="Size">
+      <label><input type="radio" name="size" value="s" checked>Small</label>
+      <label><input type="radio" name="size" value="m" disabled>Medium</label>
+      <label><input type="radio" name="size" value="l">Large</label>
+    </div>`)
+  await expect(checkPattern(root, "radio-group")).resolves.toBeUndefined()
+})
+
+test("arrows on a native range input stay on its steps, and step any moves a hundredth", async () => {
+  const root = render(`<div>
+    <input id="steps" type="range" min="0" max="10" step="3" value="6">
+    <input id="any" type="range" min="0" max="1" step="any" value="0.5">
+  </div>`)
+  const steps = root.querySelector<HTMLInputElement>("#steps")!
+  steps.focus()
+  await keys(document, ["ArrowRight", "ArrowRight"])
+  expect(steps.value).toBe("9")
+  await keys(document, ["End"])
+  expect(steps.value).toBe("9")
+  const any = root.querySelector<HTMLInputElement>("#any")!
+  any.focus()
+  await keys(document, ["ArrowRight"])
+  expect(any.value).toBe("0.51")
+})
+
+test("arrows on a native radio click the next one it can see, so the click can be cancelled", async () => {
+  const root = render(`<div>
+    <input type="radio" name="size" value="s" checked>
+    <input type="radio" name="size" value="m" style="visibility: hidden">
+    <input type="radio" name="size" value="l">
+  </div>`)
+  const [small, , large] = root.querySelectorAll("input")
+  const clicked: string[] = []
+  root.addEventListener("click", (event) => {
+    clicked.push((event.target as HTMLInputElement).value)
+    event.preventDefault()
+  })
+  small.focus()
+  await keys(document, ["ArrowDown"])
+  expect(clicked).toEqual(["l"])
+  expect(document.activeElement).toBe(large)
+  expect(small.checked).toBe(true)
+})
+
 test("a hand-made listbox passes when the slot it renders an option in is hidden", async () => {
   const root = render(`<div role="listbox" aria-label="Fruit">
     <div role="option" aria-selected="true" tabindex="0">Apple</div>
@@ -613,6 +772,69 @@ test("a hand-made listbox passes when the slot it renders an option in is hidden
     onMove: selectOnly("[role=option]"),
   })
   await checkPattern(root, "listbox")
+})
+
+// Tab wraps by hand inside `#box`, the way a dialog keeps focus inside, from its first button.
+function trapTab(root: HTMLElement) {
+  const box = root.querySelector<HTMLElement>("#box")!
+  box.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") {
+      return
+    }
+    event.preventDefault()
+    const stops = [...box.querySelectorAll("button")]
+    const next =
+      stops[
+        (stops.indexOf(document.activeElement as HTMLButtonElement) +
+          (event.shiftKey ? stops.length - 1 : 1)) %
+          stops.length
+      ]
+    next.focus()
+  })
+  root.querySelector<HTMLElement>("#one")!.focus()
+  return root
+}
+
+test("a hand-made dialog that keeps Tab inside and leaves the page usable passes without aria-modal", async () => {
+  const root = render(`<div>
+    <main><button id="opener" aria-haspopup="dialog" aria-expanded="true" aria-controls="box">Open</button></main>
+    <aside inert>A closed panel</aside>
+    <div id="box" role="dialog" aria-label="Box"><button id="one">One</button><button id="two">Two</button></div>
+  </div>`)
+  const box = root.querySelector<HTMLElement>("#box")!
+  const opener = root.querySelector<HTMLElement>("#opener")!
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      box.hidden = true
+      opener.setAttribute("aria-expanded", "false")
+      opener.focus()
+    }
+  })
+  opener.addEventListener("click", () => {
+    box.hidden = false
+    opener.setAttribute("aria-expanded", "true")
+    root.querySelector<HTMLElement>("#one")!.focus()
+  })
+  await checkPattern(trapTab(root), "dialog")
+})
+
+test("a dialog with no trigger that leaves the page beside it usable passes without aria-modal", async () => {
+  const root = render(`<div>
+    <aside inert>A closed panel</aside>
+    <main>
+      <p>The page</p>
+      <div id="box" role="dialog" aria-label="Box"><button id="one">One</button><button id="two">Two</button></div>
+      <button>After</button>
+    </main>
+  </div>`)
+  const box = root.querySelector<HTMLElement>("#box")!
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      box.hidden = true
+    }
+  })
+  root.querySelector<HTMLElement>("#one")!.focus()
+  await checkPattern(root, "dialog")
 })
 
 describe("broken markup fails", () => {
@@ -638,32 +860,26 @@ describe("broken markup fails", () => {
     )
   })
 
-  test("a dialog that keeps Tab inside without aria-modal", async () => {
-    const root = render(`<div>
-      <button id="opener" aria-haspopup="dialog" aria-expanded="true" aria-controls="box">Open</button>
-      <div id="box" role="dialog" aria-label="Box"><button id="one">One</button><button id="two">Two</button></div>
-    </div>`)
-    const box = root.querySelector<HTMLElement>("#box")!
-    // Tab wraps by hand, the way a modal dialog keeps focus inside.
-    box.addEventListener("keydown", (event) => {
-      if (event.key !== "Tab") {
-        return
-      }
-      event.preventDefault()
-      const stops = [...box.querySelectorAll("button")]
-      const next =
-        stops[
-          (stops.indexOf(document.activeElement as HTMLButtonElement) +
-            (event.shiftKey ? stops.length - 1 : 1)) %
-            stops.length
-        ]
-      next.focus()
-    })
-    root.querySelector<HTMLElement>("#one")!.focus()
-    await expect(checkPattern(root, "dialog")).rejects.toThrow(
-      /is modal but has no aria-modal="true"/
-    )
-  })
+  test.each([
+    [
+      "with its trigger",
+      `<button aria-haspopup="dialog" aria-expanded="true" aria-controls="box">Open</button>`,
+      "",
+    ],
+    ["with what sits beside it", `<p>The page</p>`, ""],
+    ["behind a backdrop beside it", `<p>The page</p>`, `<div></div>`],
+  ])(
+    "a dialog that makes the page behind it inert, %s, without aria-modal",
+    async (_name, page, backdrop) => {
+      const root = render(`<div>
+        <main inert>${page}</main>
+        <div>${backdrop}<div id="box" role="dialog" aria-label="Box"><button id="one">One</button><button id="two">Two</button></div></div>
+      </div>`)
+      await expect(checkPattern(trapTab(root), "dialog")).rejects.toThrow(
+        /is modal but has no aria-modal="true"/
+      )
+    }
+  )
 
   test("a modal dialog whose Tab keeps focus where it is", async () => {
     const root = render(`<div>
@@ -765,6 +981,71 @@ describe("broken markup fails", () => {
     )
   })
 
+  test("a read-only switch that Space still toggles", async () => {
+    const button = render(
+      `<button type="button" role="switch" aria-checked="true" aria-readonly="true">Encrypt backups</button>`
+    )
+    button.addEventListener("click", () =>
+      button.setAttribute(
+        "aria-checked",
+        String(button.getAttribute("aria-checked") !== "true")
+      )
+    )
+    await expect(checkPattern(button, "switch")).rejects.toThrow(
+      `checkPattern found 1 problem with the switch pattern:\n- button[role=switch] "Encrypt backups": Space changed aria-checked from "true", but aria-readonly="true" says it can't change`
+    )
+  })
+
+  test("a read-only slider whose arrows still move it", async () => {
+    const thumb = render(
+      `<div role="slider" tabindex="0" aria-label="Volume" aria-readonly="true" aria-valuenow="30"></div>`
+    )
+    thumb.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowRight") {
+        thumb.setAttribute("aria-valuenow", "31")
+      }
+    })
+    await expect(checkPattern(thumb, "slider")).rejects.toThrow(
+      `ArrowRight changed the value from 30 to 31, but aria-readonly="true" says it can't change`
+    )
+  })
+
+  test("a read-only radio group whose arrows still check", async () => {
+    const root =
+      render(`<div role="radiogroup" aria-label="Size" aria-readonly="true">
+      <div role="radio" aria-checked="true" tabindex="0">Small</div>
+      <div role="radio" aria-checked="false" tabindex="-1">Medium</div>
+    </div>`)
+    rove(root, "[role=radio]", {
+      onMove: (item) => {
+        for (const radio of root.querySelectorAll("[role=radio]")) {
+          radio.setAttribute("aria-checked", String(radio === item))
+        }
+      },
+    })
+    await expect(checkPattern(root, "radio-group")).rejects.toThrow(
+      `[role=radio] "Medium": ArrowDown checked it, but the group's aria-readonly="true" says it can't change`
+    )
+  })
+
+  test("a read-only radio group whose arrows clear its radio", async () => {
+    const root =
+      render(`<div role="radiogroup" aria-label="Size" aria-readonly="true">
+      <div role="radio" aria-checked="true" tabindex="0">Small</div>
+      <div role="radio" aria-checked="false" tabindex="-1">Medium</div>
+    </div>`)
+    rove(root, "[role=radio]", {
+      onMove: () => {
+        for (const radio of root.querySelectorAll("[role=radio]")) {
+          radio.setAttribute("aria-checked", "false")
+        }
+      },
+    })
+    await expect(checkPattern(root, "radio-group")).rejects.toThrow(
+      `[role=radio] "Small": ArrowDown unchecked it, but the group's aria-readonly="true" says it can't change`
+    )
+  })
+
   test("a disclosure button with no name", async () => {
     const button = render(
       `<button type="button" aria-expanded="false"></button>`
@@ -857,4 +1138,20 @@ describe("broken markup fails", () => {
       'checkPattern doesn\'t support "grid" yet. It supports listbox, menu, menubar, tabs, radio-group'
     )
   })
+})
+
+test("a hand-made checkbox group passes with a hidden native input beside its checkboxes", async () => {
+  const group = document.body.appendChild(document.createElement("div"))
+  group.innerHTML = `<div role="group" aria-label="Toppings">
+    <button role="checkbox" aria-checked="true" aria-label="Cheese"></button>
+    <input type="checkbox" checked aria-hidden="true" tabindex="-1">
+  </div>`
+  const cheese = group.querySelector("button")!
+  cheese.addEventListener("click", () =>
+    cheese.setAttribute(
+      "aria-checked",
+      String(cheese.getAttribute("aria-checked") !== "true")
+    )
+  )
+  await expect(checkPattern(group, "checkbox")).resolves.toBeUndefined()
 })

@@ -15,7 +15,7 @@ import {
   type PositionProps,
 } from "../platform/position"
 import { type Side } from "../platform/sides"
-import { tabbables } from "../focus/tabbable"
+import { composedTabbables } from "../focus/tabbable"
 import { accessibleName } from "../text/accessible-name"
 import type { PopupCore, PopupState } from "./create-popup"
 import { createHoverIntent } from "./hover"
@@ -154,7 +154,7 @@ function pressOpening(core: PopupCore) {
         return content
       }
       if (setting === "auto") {
-        return preferred?.() ?? tabbables(content)[0] ?? content
+        return preferred?.() ?? composedTabbables(content)[0] ?? content
       }
       if (typeof setting === "function") {
         return setting() ?? content
@@ -206,12 +206,37 @@ function pressOpening(core: PopupCore) {
   }
 }
 
+// Popovers and hover cards the pointer opened. Another one opening by hover
+// closes them, unless its trigger is inside them, so they don't pile up when
+// a trigger sits in the area between one's trigger and popup.
+const hoverOpened = new Set<PopupCore>()
+
+function closeOtherHovered(
+  core: PopupCore,
+  trigger: Node | undefined,
+  event: PointerEvent
+) {
+  for (const other of hoverOpened) {
+    const popup = other.popup.element()
+    if (!other.store.get().open || other.popup.opener() !== "hover") {
+      hoverOpened.delete(other)
+    } else if (
+      other !== core &&
+      !popup?.contains(trigger ?? null) &&
+      !popup?.contains(document.activeElement)
+    ) {
+      other.control.hide({ reason: "trigger-hover", event, focus: false })
+    }
+  }
+}
+
 // Resting the pointer on a trigger opens it after `delay`, always for a hover
 // preset and with `openOnHover` for the others. The pointer may cross the gap
 // between the trigger and the popup; leaving the area that spans both closes
 // it after `closeDelay`. Another trigger takes the open popup over at once.
 function hoverOpening(core: PopupCore, group?: ReturnType<typeof warmGroup>) {
   const { store, options, preset } = core
+  core.onDestroy(() => hoverOpened.delete(core))
   const intent = createHoverIntent({
     trigger: core.triggerElement,
     popup: () => core.popup.element(),
@@ -242,9 +267,14 @@ function hoverOpening(core: PopupCore, group?: ReturnType<typeof warmGroup>) {
         return intent.enter(event)
       }
       // Disabled while the delay ran, it stays closed.
-      const open = () =>
-        opens() &&
-        !core.triggerDisabled(key) &&
+      const open = () => {
+        if (!opens() || core.triggerDisabled(key)) {
+          return
+        }
+        if (!group) {
+          closeOtherHovered(core, core.element(core.triggerSlot, key), event)
+          hoverOpened.add(core)
+        }
         core.control.show({
           by: "hover",
           event,
@@ -252,6 +282,7 @@ function hoverOpening(core: PopupCore, group?: ReturnType<typeof warmGroup>) {
           trigger: key,
           payload,
         })
+      }
       if (store.get().open) {
         intent.enter(event)
         if (store.get().trigger !== key) {
@@ -308,6 +339,12 @@ function focusOpening(core: PopupCore) {
       }
       const wait = preset.focusDelay ?? options().delay ?? preset.delay ?? 0
       clear()
+      // An open popup moves to this trigger at once, as it does for the pointer,
+      // and one the pointer opened becomes the keyboard's, so it stays open.
+      if (store.get().open) {
+        open()
+        return
+      }
       if (wait > 0) {
         timer = setTimeout(open, wait)
       } else {
@@ -320,7 +357,16 @@ function focusOpening(core: PopupCore) {
         return
       }
       const next = event.relatedTarget as Node | null
-      if (next && core.popup.element()?.contains(next)) {
+      if (
+        next &&
+        (core.popup.element()?.contains(next) ||
+          [...core.parts()].some(
+            (part) =>
+              part.slot === core.triggerSlot &&
+              part.el?.contains(next) &&
+              !core.triggerDisabled(part.key)
+          ))
+      ) {
         return
       }
       core.control.hide({ reason: "focus-out", event, focus: false })
@@ -329,7 +375,9 @@ function focusOpening(core: PopupCore) {
     // to focus. Says whether it leaves Tab to the browser.
     keydown(event: KeyboardEvent) {
       const content = core.popup.element()
-      return event.key === "Tab" && !(content && tabbables(content).length)
+      return (
+        event.key === "Tab" && !(content && composedTabbables(content).length)
+      )
     },
     triggerAttrs(
       state: PopupState,

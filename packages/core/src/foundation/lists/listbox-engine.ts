@@ -618,7 +618,8 @@ function createListboxEngine(
   // item is disabled while it skips them.
   function stepKey(
     step: number | "first" | "last",
-    { loop = config.loop() } = {}
+    // A page stops at the ends, as the APG asks, though the arrows wrap.
+    { loop = config.loop() && Math.abs(Number(step)) === 1 } = {}
   ) {
     const all = entries()
     const list = config.skipDisabled
@@ -769,6 +770,7 @@ function createListboxEngine(
       return
     }
     store.set({ highlighted: null })
+    config.onHighlight?.(null, -1)
     if (focusMode() === "real" && config.active() && focusLost(el)) {
       config.container?.()?.focus({ preventScroll: true })
     }
@@ -911,7 +913,7 @@ function createListboxEngine(
     },
     // Whether any item of a composed group matches.
     groupMatches(group: string) {
-      if (data()) {
+      if (data() || !config.query().trim()) {
         return true
       }
       return registry
@@ -954,8 +956,40 @@ function createListboxEngine(
 
 type Listbox = ReturnType<typeof createListboxEngine>
 
+// An item a controller can highlight: enabled, and shown for the query.
+const highlightable = (listbox: Listbox, key: string) =>
+  listbox
+    .entries()
+    .find(
+      (entry) => entry.key === key && !entry.pinned && !listbox.disabled(entry)
+    )
+
+// A controller's highlight: onto an item it can highlight, or off with null.
+// Returns whether it moved.
+function highlightFromCode(
+  listbox: Listbox,
+  key: string | null,
+  current: string | null
+) {
+  if (key === current || (key !== null && !highlightable(listbox, key))) {
+    return false
+  }
+  listbox.highlight(key)
+  return true
+}
+
+// The highlighted item's value for a controller. Null for an action like
+// Create or Select All.
+function highlightedValue(listbox: Listbox, key: string | null) {
+  const entry = listbox.find(key)
+  return entry && !entry.pinned ? (entry.value ?? null) : null
+}
+
 export {
   createListboxEngine,
+  highlightable,
+  highlightedValue,
+  highlightFromCode,
   flattenData,
   isGroup,
   isSeparator,

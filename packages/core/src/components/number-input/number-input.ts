@@ -1,4 +1,8 @@
-import { bindValueInput, bindInternals } from "../../foundation/forms/form"
+import {
+  bindValueInput,
+  bindInternals,
+  takeTypedText,
+} from "../../foundation/forms/form"
 import {
   atBound,
   canStep,
@@ -21,7 +25,7 @@ import type {
   PrimitiveOptions,
 } from "../../foundation/kernel/primitive-types"
 import { orientationOf } from "../../foundation/focus/collection"
-import { bindPageLocale } from "../../foundation/text/locale"
+import { bindPageLocale, pageLocale } from "../../foundation/text/locale"
 import { live } from "../../foundation/kernel/live"
 
 /**
@@ -405,10 +409,28 @@ const numberInputPrimitive = /* @__PURE__ */ definePrimitive({
             input.value = store.get().text
           }
         }
+        takeTypedText(
+          input,
+          () => [store.get().text],
+          () => {
+            // The root reads the page's language after its parts bind, and the text parses in it.
+            if (store.get().pageLocale === null) {
+              store.set({ pageLocale: pageLocale(input) ?? null })
+            }
+            api.internal.type(input.value)
+            if (!input.matches(":focus")) {
+              api.internal.commitText()
+            }
+          }
+        )
         write()
         // React's wheel listeners are passive, and its beforeinput isn't the
         // native event, so the field listens itself.
-        const onWheel = (event: WheelEvent) => api.internal.wheel(event, input)
+        const onWheel = (event: WheelEvent) => {
+          if (!event.defaultPrevented) {
+            api.internal.wheel(event, input)
+          }
+        }
         const onBeforeInput = (event: InputEvent) => {
           if (!event.defaultPrevented) {
             api.internal.beforeinput(event, input)

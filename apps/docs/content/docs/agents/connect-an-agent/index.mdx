@@ -101,10 +101,14 @@ Put several steps in one call to run them in order. If a step fails, `result.ok`
 For components with choices, such as a Select or Combobox, `query` with `within` lists the available values. For a Select labeled **Region**:
 
 ```ts
-const [region] = await agent.query({ within: "Region", text: "Europe" })
+const found = await agent.query({ within: "Region", text: "Europe" })
+if ("error" in found) {
+  throw new Error(found.error)
+}
+const [region] = found
 ```
 
-`region.items` holds up to 50 matching choices, each with a `value` and `label`, and `region.more` says how many matched beyond that. Leave out `text` to list the first 50. `query()` never opens anything. When a list's items only show while it's open, `items` is empty and `note` says so.
+`query` returns `{ error }` when nothing on the page is named **Region**. Otherwise `region.items` holds up to 50 matching choices, each with a `value` and `label`, and `region.more` says how many matched beyond that. Leave out `text` to list the first 50. `query()` never opens anything. When a list's items only show while it's open, `items` is empty and `note` says so.
 
 `query` also finds components without listing the page. `agent.query({ text: "Europe" })` returns the components whose label or row text has that word, and lists whose choices match, with those choices under them. `kind` keeps one kind, such as `"select"`.
 
@@ -120,18 +124,19 @@ Use these definitions when setting up your agent's tools. Route each tool call t
 
 What the tools return comes from the page, so it can include text your users wrote, like a name in a table row. Their descriptions tell the model to treat it as data. Before an agent changes something that matters, have a person confirm it with [Permissions](./permissions).
 
-For a browser that supports WebMCP, [register the tools with the browser](./webmcp).
+When your model runs on your server, [send the calls to the page](./run-on-your-server) and return the results. For a browser that supports WebMCP, [register the tools with the browser](./webmcp).
 
 ## Your Own Components
 
 A component built with [`definePrimitive`](/docs/core/kernel/define-a-primitive) joins the bridge too. Its `agent` key lists the API methods an agent can call, like `agent: { actions: ["setValue"] }`. Without one, methods named like changes, such as `setValue` or `toggle`, become its actions, and event handlers such as `keydown` stay internal.
 
-The snapshot reads the primitive's `controlled` state keys. If none are declared, it reads `open`, `value`, and `checked` when present. [Your Own Components](./your-components) shows how to add the key and what each part of it does.
+The snapshot reads the primitive's `controlled` state keys. If none are declared, it reads `open`, `value`, and `checked` when present. [The Agent Key](./your-components) shows how to add the key and what each part of it does.
 
 ## Next Steps
 
 - [Permissions](./permissions): approve, refuse, or cancel an agent's changes.
 - [Observe Changes](./observe-changes): keep the agent up to date with what the person changed.
 - [History and Undo](./history-and-undo): record changes, undo them, and preview suggestions.
+- [Run the Model on Your Server](./run-on-your-server): keep the model on your server and run the tools in the browser.
 - [WebMCP](./webmcp): make the tools available to a browser agent.
 - [Reference](./reference): look up options, methods, and return values.

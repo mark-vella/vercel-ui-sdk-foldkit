@@ -4,8 +4,10 @@
 // Autocomplete adds a popup, forms and inline completion on top, and Command
 // adds running commands and pages. Combobox stays apart, since it owns a
 // selected value.
+import { afterBind } from "../kernel/after-bind"
 import { type AsyncOptionsStatus } from "./async-options"
 import { pressKeepsFocus } from "../focus/press-keeps-focus"
+import { takeTypedText } from "../forms/form"
 import { isApple } from "../platform/platform"
 import { fuzzyFilter } from "../text/fuzzy"
 import {
@@ -16,6 +18,7 @@ import {
 } from "./listbox"
 import { listStep } from "./listbox-keyboard"
 import { keepListing, type Listing } from "./listbox-listing"
+import { bindFieldName, type FieldName } from "./field-name"
 import { listStepKeys, positionAttrs, registerItem } from "./listbox-parts"
 import {
   announceResults,
@@ -47,6 +50,7 @@ type AutocompleteCoreState = {
   focusInList: boolean
   // The groups whose label is in the page, so only those are named by it.
   groupLabels: readonly string[]
+  fieldName: FieldName
   // What each item shows from the list as a whole: whether it matches.
   listing: Listing
 }
@@ -129,6 +133,11 @@ function createAutocompleteCore<
   let mountsQueued = false
   // What changes the text next, so the highlight that follows reports it.
   let cause: HighlightCause<Reason> | null = null
+  // Text that was asked for and hasn't arrived, while `settleFor` reads the list.
+  let asked: string | undefined
+  const query = () => asked ?? config.query()
+  // The text held when `settleFor` ran, until the options that answer it arrive.
+  let heldQuery: string | undefined
 
   const loadMore = createLoadMore({
     count: () => listbox.count(),
@@ -146,7 +155,7 @@ function createAutocompleteCore<
     // Scores rank data items. Composed ones keep their order, since frameworks own theirs.
     rank: () =>
       config.filter() === "fuzzy" || typeof config.filter() === "function",
-    query: config.query,
+    query,
     loop: () => options().loop ?? true,
     skipDisabled: true,
     active: () => store.get().open,
@@ -159,7 +168,7 @@ function createAutocompleteCore<
         return
       }
       mountsQueued = true
-      queueMicrotask(() => {
+      afterBind(() => {
         mountsQueued = false
         store.set({ mounts: store.get().mounts + 1 } as Partial<State>)
       })
@@ -182,8 +191,7 @@ function createAutocompleteCore<
       return highlighted
     }
     const mode = config.autoHighlight()
-    const auto =
-      mode === "always" || (mode === "typing" && config.query() !== "")
+    const auto = mode === "always" || (mode === "typing" && query() !== "")
     const kept =
       highlighted !== null &&
       listbox.entries().some((entry) => entry.key === highlighted)
@@ -256,6 +264,22 @@ function createAutocompleteCore<
     }
   })
 
+  // An app that kept its text, like one that strips digits from it, was asked
+  // for a highlight that fits text it never took, so it's asked again.
+  context.onOptions(() => {
+    if (heldQuery === undefined) {
+      return
+    }
+    const held = heldQuery
+    const why = cause
+    heldQuery = undefined
+    queueMicrotask(() => {
+      if (config.query() === held) {
+        settle(true, why)
+      }
+    })
+  })
+
   // Turned on, the highlight goes to the best match if nothing has it, once
   // the options are handed over. Turned off, it stays where it is.
   let autoMode = config.autoHighlight()
@@ -290,6 +314,17 @@ function createAutocompleteCore<
     // Says what changes the text next, before it changes.
     cause(reason: HighlightCause<Reason>["reason"], event?: Event) {
       cause = { reason, event }
+    },
+    // Settles the highlight for text a controlled query was asked to become,
+    // so a controlled highlight is asked for with the text, not a render later.
+    settleFor(next: string) {
+      heldQuery = config.query()
+      asked = next
+      try {
+        settle(true, cause)
+      } finally {
+        asked = undefined
+      }
     },
     // The pointer highlights what it moves onto. Touch never does, since a
     // finger scrolling past isn't choosing.
@@ -333,7 +368,7 @@ type CoreApi = {
     activeDescendant: (state: never) => string | undefined
     // The text the field shows.
     text: (state: never) => string
-    typed: (el: HTMLInputElement, event: Event) => void
+    typed: (el: HTMLInputElement, event?: Event) => void
     onInputKeyDown: (event: KeyboardEvent) => void
     press: (key: string, event?: Event) => void
   }
@@ -367,7 +402,8 @@ function fieldPart<State extends AutocompleteCoreState, Api extends CoreApi>() {
         api.internal.typed(el as HTMLInputElement, event),
       keydown: (event, { api }) => api.internal.onInputKeyDown(event),
     },
-    bind(el, { api, store }) {
+    bind(el, { api, id, store }) {
+      bindFieldName(el, store, id)
       // The DOM property, since an input's value attribute stops applying once someone types.
       // Only new text is written: typing stores the query before the text, and
       // a write in between would put the old text back with the caret at the end.
@@ -383,6 +419,11 @@ function fieldPart<State extends AutocompleteCoreState, Api extends CoreApi>() {
           input.value = value
         }
       }
+      takeTypedText(
+        input,
+        () => [text(api, store.get())],
+        () => api.internal.typed(input)
+      )
       write()
       return store.subscribe(write)
     },

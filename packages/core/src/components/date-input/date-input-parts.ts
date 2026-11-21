@@ -11,6 +11,7 @@ import {
 import type { DateInputSegmentData, EditableType } from "./date-input-model"
 import {
   bindInternals,
+  bindSegmentSubmit,
   bindValueInput,
   formInternals,
   isDisabled,
@@ -134,6 +135,17 @@ function rangeMessage(
   return message
 }
 
+// The validity flag for the value's problem. A read-only control is barred
+// from validation, like a native one.
+function problemFlag(state: State) {
+  const problem = state.readOnly
+    ? undefined
+    : isPartial(state)
+      ? "badInput"
+      : problemOf(state)
+  return problem === "unavailable" ? "customError" : problem
+}
+
 function problemMessage(state: State) {
   if (isPartial(state)) {
     return badInputMessage(state)
@@ -189,7 +201,8 @@ const dateInputSlots = (slot: SlotFactory<State, DateInputApi>) => ({
         }
         carrier = first
         if (first) {
-          setComponentValidity(first, problemMessage(store.get()))
+          const state = store.get()
+          setComponentValidity(first, problemMessage(state), problemFlag(state))
         }
       }
       queueMicrotask(validate)
@@ -214,19 +227,12 @@ const dateInputSlots = (slot: SlotFactory<State, DateInputApi>) => ({
           message: () => valueMissingMessage("text"),
           invalid: () => {
             const state = store.get()
-            // A read-only control is barred from validation, like a native one.
-            const problem = state.readOnly
-              ? undefined
-              : isPartial(state)
-                ? "badInput"
-                : problemOf(state)
-            if (!problem) {
+            const flag = problemFlag(state)
+            if (!flag) {
               return undefined
             }
             return {
-              flags: {
-                [problem === "unavailable" ? "customError" : problem]: true,
-              },
+              flags: { [flag]: true },
               message: problemMessage(state),
               anchor: api.internal.firstSegment(),
             }
@@ -363,13 +369,18 @@ const dateInputSlots = (slot: SlotFactory<State, DateInputApi>) => ({
       }
       input.addEventListener("beforeinput", onBeforeInput)
       input.addEventListener("input", onInput)
+      // Browsers differ on whether an `input` follows the end of a composition.
+      input.addEventListener("compositionend", onInput)
       input.addEventListener("focus", select)
       const unsubscribe = store.subscribe(write)
+      const unbindSubmit = bindSegmentSubmit(input)
       return () => {
         unsubscribe()
+        unbindSubmit()
         cancelAnimationFrame(frame)
         input.removeEventListener("beforeinput", onBeforeInput)
         input.removeEventListener("input", onInput)
+        input.removeEventListener("compositionend", onInput)
         input.removeEventListener("focus", select)
       }
     },

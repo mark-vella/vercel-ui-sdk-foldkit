@@ -17,9 +17,11 @@ export { activateControl, findControl } from "./control"
 export {
   associate,
   bindHiddenInput,
+  bindSegmentSubmit,
   bindInternals,
   bindValueInput,
   claimInvalidFocus,
+  componentFlagOf,
   dispatchChange,
   fieldControlId,
   formInternals,
@@ -34,6 +36,7 @@ export {
   onValidityChange,
   setComponentValidity,
   submitImplicitly,
+  takeTypedText,
   valueMissingMessage,
   watchFieldsets,
   watchFormDisabled,
@@ -66,6 +69,7 @@ export {
 } from "./toggle-control"
 export {
   afterReset,
+  keepsValueOnReset,
   type TextControl,
   watchValue,
   writeValue,

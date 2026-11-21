@@ -322,6 +322,11 @@ describe("typing a date", () => {
     expect(parseDate("2026/10/16", "ja")).toBe("2026-10-16")
   })
 
+  test("reads the full-width digits East Asian input methods commit", () => {
+    expect(parseDate("２０２６/１０/１６", "ja")).toBe("2026-10-16")
+    expect(parseDate("１０/１６/２０２６", "en-US")).toBe("2026-10-16")
+  })
+
   test("reads ISO dates in any locale", () => {
     expect(parseDate("2026-10-16", "en-US")).toBe("2026-10-16")
     expect(parseDate(" 2026-10-16 ", "de")).toBe("2026-10-16")
@@ -374,6 +379,40 @@ describe("typing a date", () => {
   test("reads the words some locales write between numbers", () => {
     expect(parseDate("2026年10月16日", "ja")).toBe("2026-10-16")
     expect(parseDate("2026년 10월 16일", "ko")).toBe("2026-10-16")
+  })
+
+  test("reads the long date each locale shows, with its month name as written there", () => {
+    for (const locale of ["sv", "th", "hi", "ga", "he", "ca", "vi", "da"]) {
+      const shown = formatDate("2026-10-16", locale, { dateStyle: "long" })
+      expect(parseDate(shown, locale), `${locale} ${shown}`).toBe("2026-10-16")
+    }
+    expect(parseDate("fredag den 16. oktober 2026", "da")).toBe("2026-10-16")
+    expect(parseDate("16 tháng 1, 2026", "vi")).toBe("2026-01-16")
+  })
+
+  test("reads a month name date in the numeric order when the long one doesn't fit, and numbers as numbers", () => {
+    const date = (locale: string, options: Intl.DateTimeFormatOptions) =>
+      formatDate("2026-12-10", locale, options)
+    expect(parseDate(date("mg", { dateStyle: "medium" }), "mg")).toBe(
+      "2026-12-10"
+    )
+    expect(parseDate(date("ug", { dateStyle: "full" }), "ug")).toBe(
+      "2026-12-10"
+    )
+    for (const locale of ["cs", "fi", "bg", "ja"]) {
+      expect(parseDate(date(locale, { dateStyle: "medium" }), locale)).toBe(
+        "2026-12-10"
+      )
+    }
+  })
+
+  test("reads a locale's own order before the ISO shape, and the short date's order when typed with its separator", () => {
+    expect(parseDate("2026-05-01", "ky-KG")).toBe("2026-01-05")
+    expect(parseDate("2026-05-01", "en-US")).toBe("2026-05-01")
+    expect(parseDate("1/5/26", "zu-ZA", { referenceDate: "2026-01-01" })).toBe(
+      "2026-01-05"
+    )
+    expect(parseDate("2026-01-05", "zu-ZA")).toBe("2026-01-05")
   })
 
   test("reads years in the calendar the locale writes them in", () => {

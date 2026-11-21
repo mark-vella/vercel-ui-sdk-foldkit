@@ -29,6 +29,7 @@ import {
   createParts,
   providePrimitive,
   renderStatic,
+  rootScope,
   usePart,
   usePrimitive,
   type PartProps,
@@ -73,7 +74,9 @@ type PopoverProps = PopoverOptions & { children?: JSX.Element }
  * Rich content in a floating panel, opened from a button. Put its trigger and content inside.
  * @stable
  */
-function Popover(props: PopoverProps) {
+const Popover = /* @__PURE__ */ rootScope(function Popover(
+  props: PopoverProps
+) {
   const options = omit(props, "children", "container")
   const popover = usePrimitive(popoverPrimitive, () => ({ ...options }))
   useControllerEntry(() => props.controller, popover)
@@ -84,7 +87,7 @@ function Popover(props: PopoverProps) {
       </ContainerContext>
     </PopoverContext>
   ))
-}
+})
 
 type TriggerPartProps = Omit<
   PartProps<"button", PopoverTriggerState>,
@@ -170,6 +173,7 @@ function PopoverContent<Payload = unknown>(
     initialFocus: props.initialFocus,
     finalFocus: props.finalFocus,
     keepMounted: props.keepMounted,
+    inline: props.inline,
   })
   const rest = omit(
     props,
@@ -183,6 +187,7 @@ function PopoverContent<Payload = unknown>(
     "initialFocus",
     "finalFocus",
     "keepMounted",
+    "inline",
     "container"
   )
   return popupPart(
@@ -191,7 +196,8 @@ function PopoverContent<Payload = unknown>(
     content,
     rest,
     target,
-    sheetViewport
+    sheetViewport,
+    () => props.inline
   )
 }
 

@@ -861,6 +861,48 @@ describe("calendar", () => {
     expect(focused()).toBe("2026-10-20")
   })
 
+  // Chromium and Firefox focus a cell with a tabindex on mousedown, unless it's prevented.
+  const chromiumPress = (el: HTMLElement) => {
+    el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))
+    const mousedown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    if (el.dispatchEvent(mousedown) && el.hasAttribute("tabindex")) {
+      el.focus()
+    }
+    el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))
+  }
+
+  test.each([
+    ["Chromium", chromiumPress],
+    ["Safari", safariPress],
+  ])(
+    "a %s press on a day before min or after max leaves focus where it was",
+    async (_, press) => {
+      const { day, focused } = mount({ min: "2026-10-10", max: "2026-10-25" })
+      await tick()
+      expect(day("2026-10-05").hasAttribute("tabindex")).toBe(false)
+      expect(day("2026-10-28").hasAttribute("tabindex")).toBe(false)
+      day("2026-10-16").focus()
+      press(day("2026-10-05"))
+      press(day("2026-10-28"))
+      await tick()
+      expect(focused()).toBe("2026-10-16")
+      expect(day("2026-10-16").getAttribute("tabindex")).toBe("0")
+    }
+  )
+
+  test("an unavailable day still takes focus from a press", async () => {
+    const { day, focused } = mount({ unavailable: ["2026-10-05"] })
+    await tick()
+    expect(day("2026-10-05").getAttribute("tabindex")).toBe("-1")
+    day("2026-10-16").focus()
+    chromiumPress(day("2026-10-05"))
+    expect(focused()).toBe("2026-10-05")
+  })
+
   test("canceling an anchor change keeps a range's start as it was", async () => {
     let cancel = false
     const { day, instance } = mount({
@@ -1002,6 +1044,34 @@ describe("calendar", () => {
     expect(instance.api.setValue("2026-10-23")).toBe(true)
   })
 
+  test("a controller can't select text that isn't a date, and the value stays", () => {
+    const changes: unknown[] = []
+    const { instance } = mount({
+      defaultValue: "2026-10-20",
+      onValueChange: (value) => changes.push(value),
+    })
+    for (const text of ["25/12/2026", "2026-02-30", "tomorrow"]) {
+      expect(instance.api.setValue(text as never)).toBe(false)
+    }
+    expect([instance.api.getValue(), changes]).toEqual(["2026-10-20", []])
+    expect(instance.api.setValue(null)).toBe(true)
+
+    const range = mount({
+      mode: "range",
+      defaultValue: ["2026-10-20", "2026-10-22"],
+    }).instance
+    expect(range.api.setValue(["2026-10-21"] as never)).toBe(false)
+    expect(range.api.getValue()).toEqual(["2026-10-20", "2026-10-22"])
+
+    const multiple = mount({
+      mode: "multiple",
+      defaultValue: ["2026-10-20"],
+    }).instance
+    expect(multiple.api.setValue(["2026-10-21", "soon"] as never)).toBe(false)
+    expect(multiple.api.getValue()).toEqual(["2026-10-20"])
+    expect(multiple.api.setValue([])).toBe(true)
+  })
+
   test("a controller can't select on a disabled or read-only calendar", () => {
     for (const locked of [{ disabled: true }, { readOnly: true }]) {
       const { instance } = mount(locked)
@@ -1110,6 +1180,16 @@ describe("calendar", () => {
     const years = (partState(open.part("year-select")) as CalendarSelectState)
       .options
     expect([years[0].value, years.at(-1)!.value]).toEqual([1980, 2000])
+  })
+
+  test("the year select labels a year below 100 as that year", () => {
+    const instance = calendar({
+      id: "e",
+      defaultMonth: "0050-06",
+      locale: "en-US",
+    }) as PrimitiveInstance
+    const year = partState(instance.part("year-select")) as CalendarSelectState
+    expect(year.options.find((option) => option.value === 50)?.label).toBe("50")
   })
 
   test("picking a month or a year turns the calendar there, kept between min and max", async () => {

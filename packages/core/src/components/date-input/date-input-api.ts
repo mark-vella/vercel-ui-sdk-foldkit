@@ -33,6 +33,7 @@ import { elements } from "../../foundation/kernel/elements"
 import { createChange } from "../../foundation/kernel/input-source"
 import type { ChangeOptions } from "../../foundation/kernel/details"
 import type { PrimitiveContext } from "../../foundation/kernel/primitive-types"
+import { keepsValueOnReset } from "../../foundation/forms/value"
 
 /**
  * Why a date or time input's value wants to change.
@@ -546,16 +547,18 @@ function dateInputApiBody(
   function adopt(
     type: EditableType,
     el: HTMLInputElement,
-    text: string,
+    typed: string,
     event?: Event
   ) {
     const shown = segmentFor(store.get(), type)?.text ?? ""
-    if (text === shown) {
+    if (typed === shown) {
       return
     }
     if (!editable()) {
       return
     }
+    // East Asian input methods commit full-width digits and letters.
+    const text = typed.normalize("NFKC")
     const digits = text.replace(/\D/g, "")
     if (type === "dayPeriod" || digits === "") {
       const letter = text.replace(/[^\p{L}]/gu, "").slice(-1)
@@ -608,6 +611,10 @@ function dateInputApiBody(
   }
 
   function reset() {
+    const { value, defaultValue } = context.options()
+    if (keepsValueOnReset(value, defaultValue)) {
+      return
+    }
     setValue(store.get().initial, "reset")
   }
 

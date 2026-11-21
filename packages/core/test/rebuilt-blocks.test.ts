@@ -524,6 +524,117 @@ describe("createStickToBottom", () => {
     expect(log.get()).toMatchObject({ atBottom: false, unseen: true })
   })
 
+  test("rows removed or added above keep the rows in view still while not following", async () => {
+    const el = scroller(100, () => el.children.length * 50)
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 300, 100)
+    const row = () => {
+      const p = document.createElement("p")
+      p.getBoundingClientRect = () => {
+        const top = [...el.children].indexOf(p) * 50 - el.scrollTop
+        return new DOMRect(0, top, 300, 50)
+      }
+      p.getClientRects = () =>
+        [p.getBoundingClientRect()] as unknown as DOMRectList
+      return p
+    }
+    for (let i = 0; i < 10; i++) {
+      el.append(row())
+    }
+    const log = createStickToBottom()
+    cleanups.push(log.connect(el))
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -50 }))
+    el.scrollTop = 220
+    el.dispatchEvent(new Event("scroll"))
+    const first = el.children[4]
+    el.children[0].remove()
+    el.children[0].remove()
+    el.append(row())
+    await Promise.resolve()
+    expect(el.scrollTop).toBe(120)
+    expect(first.getBoundingClientRect().top).toBe(-20)
+    expect(log.get()).toMatchObject({ following: false, unseen: true })
+    el.prepend(row())
+    await Promise.resolve()
+    expect(first.getBoundingClientRect().top).toBe(-20)
+    expect(log.get().unseen).toBe(true)
+    // The page's own scroll as a row arrives stays where it went.
+    el.scrollTop = 50
+    el.append(row())
+    await Promise.resolve()
+    expect(el.scrollTop).toBe(50)
+    // Near the end, rows going above pull the scroll position back first.
+    el.scrollTop = 370
+    el.dispatchEvent(new Event("scroll"))
+    const last = el.children[8]
+    el.children[0].remove()
+    el.children[0].remove()
+    // The browser clamps to the shorter content.
+    el.scrollTop = el.scrollTop
+    expect(el.scrollTop).toBe(350)
+    await Promise.resolve()
+    expect(el.scrollTop).toBe(270)
+    expect(last.getBoundingClientRect().top).toBe(30)
+  })
+
+  test("rows in a wrapper, like Scroll Area's content, stay still when rows above them go", async () => {
+    const content = document.createElement("div")
+    const el = scroller(100, () => content.children.length * 50)
+    el.append(content)
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 300, 100)
+    const row = () => {
+      const p = document.createElement("p")
+      p.getBoundingClientRect = () => {
+        const top = [...content.children].indexOf(p) * 50 - el.scrollTop
+        return new DOMRect(0, top, 300, 50)
+      }
+      p.getClientRects = () =>
+        [p.getBoundingClientRect()] as unknown as DOMRectList
+      return p
+    }
+    for (let i = 0; i < 10; i++) {
+      content.append(row())
+    }
+    const log = createStickToBottom()
+    cleanups.push(log.connect(el))
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -50 }))
+    el.scrollTop = 220
+    el.dispatchEvent(new Event("scroll"))
+    const first = content.children[4]
+    content.children[0].remove()
+    content.children[0].remove()
+    content.append(row())
+    await Promise.resolve()
+    expect(el.scrollTop).toBe(120)
+    expect(first.getBoundingClientRect().top).toBe(-20)
+    expect(log.get()).toMatchObject({ following: false, unseen: true })
+  })
+
+  test("one row alone stays still when a row goes in above it", async () => {
+    const el = scroller(100, () => el.children.length * 300)
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 300, 100)
+    const row = () => {
+      const p = document.createElement("p")
+      p.textContent = "A long message"
+      p.getBoundingClientRect = () => {
+        const top = [...el.children].indexOf(p) * 300 - el.scrollTop
+        return new DOMRect(0, top, 300, 300)
+      }
+      p.getClientRects = () =>
+        [p.getBoundingClientRect()] as unknown as DOMRectList
+      return p
+    }
+    const first = row()
+    el.append(first)
+    const log = createStickToBottom()
+    cleanups.push(log.connect(el))
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -50 }))
+    el.scrollTop = 100
+    el.dispatchEvent(new Event("scroll"))
+    el.prepend(row())
+    await Promise.resolve()
+    expect(first.getBoundingClientRect().top).toBe(-100)
+  })
+
   test("prepend keeps the distance from the end", () => {
     let content = 500
     const el = scroller(100, () => content)
@@ -609,6 +720,32 @@ describe("createTransfer", () => {
       doing: ["c"],
       done: ["a"],
     })
+  })
+
+  test("focus on a card's handle follows the card into another list, where a framework renders it as a new element", async () => {
+    const instance = board({ id: "k", lists: { todo: ["a"], doing: [] } })
+    cleanups.push(() => instance.destroy())
+    const { transfer } = instance.api
+    const render = (badge = false) => {
+      const card = document.body.appendChild(document.createElement("div"))
+      if (badge) {
+        card.appendChild(document.createElement("span")).textContent = "Doing"
+      }
+      const title = card.appendChild(document.createElement("span"))
+      title.textContent = "Card"
+      const handle = card.appendChild(document.createElement("button"))
+      const unbind = transfer.bindItem(card, "a")
+      return { card, handle, unbind }
+    }
+    const first = render()
+    first.handle.focus()
+    transfer.keydown(key(" "), "a")
+    transfer.keydown(key("ArrowRight"), "a")
+    first.unbind()
+    first.card.remove()
+    const second = render(true)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(document.activeElement).toBe(second.handle)
   })
 
   test("Escape puts it back, and a full list is skipped", () => {

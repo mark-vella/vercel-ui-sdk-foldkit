@@ -30,11 +30,13 @@ import { on } from "../kernel/events"
 import {
   afterFirstFrame,
   openHold,
+  sampleTranslate,
   setStyles,
   toolbarBleed,
   type SheetDriver,
   type SheetDriverOptions,
 } from "./sheet-driver"
+import { supportsLinear } from "./sheet-effects"
 
 // No scroll for this long, with no finger down, counts as rest where
 // `scrollend` isn't supported.
@@ -66,7 +68,9 @@ function createScrollSnapDriver(options: SheetDriverOptions) {
   let restTimer = 0
   let frame = 0
   let targetId: string | null = null
-  let scrollAreas: HTMLElement[] = []
+  // Each scroll area with its own inline overflow-y, put back at the largest
+  // snap point, since frameworks don't write a style again that didn't change.
+  const scrollAreas = new Map<HTMLElement, [string, string]>()
   // A snap marker where a finger caught a moving sheet, so mandatory snapping
   // doesn't pull it to a snap point before the finger moves it.
   let caught: HTMLElement | null = null
@@ -142,7 +146,19 @@ function createScrollSnapDriver(options: SheetDriverOptions) {
     markers = targets.map((extent) => marker(extent - extentAtTop, "start"))
     markers.push(marker(maxScroll() + host.clientHeight - 1, "none"))
     host.append(...markers)
-    scrollAreas = findScrollAreas(sheet)
+    for (const area of scrollAreas.keys()) {
+      if (!sheet.contains(area)) {
+        scrollAreas.delete(area)
+      }
+    }
+    for (const area of findScrollAreas(sheet)) {
+      if (!scrollAreas.has(area)) {
+        scrollAreas.set(area, [
+          area.style.getPropertyValue("overflow-y"),
+          area.style.getPropertyPriority("overflow-y"),
+        ])
+      }
+    }
   }
 
   function marker(top: number, align: string) {
@@ -286,13 +302,25 @@ function createScrollSnapDriver(options: SheetDriverOptions) {
     host.scrollTop = scrolled - extentAtTop
     const extentAt = (elapsed: number) =>
       target + solver.position(Math.max(0, elapsed))
-    const easing =
-      Math.abs(target - from) < 0.5
-        ? "linear"
-        : springLinearEasing(solver, from, target, duration)
+    const still = Math.abs(target - from) < 0.5
+    const sampled = !still && !supportsLinear()
     const animation = sheet.animate(
-      { translate: [`0 ${scrolled - from}px`, `0 ${scrolled - target}px`] },
-      { duration, easing, fill: "both" }
+      {
+        translate: sampled
+          ? sampleTranslate(
+              { duration, extentAt },
+              (extent) => `0 ${scrolled - extent}px`
+            )
+          : [`0 ${scrolled - from}px`, `0 ${scrolled - target}px`],
+      },
+      {
+        duration,
+        easing:
+          still || sampled
+            ? "linear"
+            : springLinearEasing(solver, from, target, duration),
+        fill: "both",
+      }
     )
     animation.startTime = startTime
     flip = { animation, to: target, extentAt, startTime }
@@ -319,8 +347,12 @@ function createScrollSnapDriver(options: SheetDriverOptions) {
     targetId = id
     host.style.pointerEvents = options.isInteractive(id) ? "none" : "auto"
     const atLargest = index === config.snapPoints.length - 1
-    for (const area of scrollAreas) {
-      area.style.overflowY = atLargest ? "" : "hidden"
+    for (const [area, [value, priority]] of scrollAreas) {
+      if (atLargest) {
+        area.style.setProperty("overflow-y", value, priority)
+      } else {
+        area.style.overflowY = "hidden"
+      }
     }
     options.onRest(id)
     trackScroll()
@@ -426,12 +458,29 @@ function createScrollSnapDriver(options: SheetDriverOptions) {
                 points.map((point) => point.extent),
                 scrollExtent()
               )
+      const top = extentAtTop
       layout()
       // Safari and Firefox don't always re-snap after the markers move, so the position is set.
       const point = points[index]
       if (point.id !== targetId) {
         targetId = point.id
         options.onSnap(point.id, "content-resize")
+      }
+      // A sheet on its way is aimed at where it rests now. The flip stays the
+      // same object, so an open waiting for its first frame still starts there.
+      if (flip) {
+        const moving = flip
+        const now = performance.now()
+        if (moving.to !== point.extent || extentAtTop !== top) {
+          animateTo(
+            point.extent,
+            moving.extentAt(now - moving.startTime),
+            Math.max(now, moving.startTime),
+            () => settle(point.id)
+          )
+          flip = Object.assign(moving, flip)
+        }
+        return
       }
       host.scrollTop = point.extent - extentAtTop
       settle(point.id)
@@ -450,8 +499,8 @@ function createScrollSnapDriver(options: SheetDriverOptions) {
       for (const marker of markers) {
         marker.remove()
       }
-      for (const area of scrollAreas) {
-        area.style.removeProperty("overflow-y")
+      for (const [area, [value, priority]] of scrollAreas) {
+        area.style.setProperty("overflow-y", value, priority)
       }
       if (dragging) {
         options.onDragChange(false)

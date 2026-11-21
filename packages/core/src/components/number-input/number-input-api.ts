@@ -22,6 +22,7 @@ import {
   clamp,
   decimalsOf,
   maxOnGrid,
+  roundTo,
   snapToStep,
   stepValue,
 } from "../../foundation/number/steps"
@@ -40,6 +41,7 @@ import {
   createChange,
   createCommit,
 } from "../../foundation/kernel/input-source"
+import { keepsValueOnReset } from "../../foundation/forms/value"
 
 type State = {
   value: number | null
@@ -91,7 +93,7 @@ function settings(options: NumberInputOptions) {
     smallStep:
       options.smallStep && options.smallStep > 0
         ? options.smallStep
-        : step / 10,
+        : roundTo(step / 10, decimalsOf(step) + 1),
     format: options.format,
     locale: options.locale,
     wheel: !!options.wheel,
@@ -109,11 +111,15 @@ const rangeOf = (state: { min: number; max: number; step: number }) => ({
   step: state.step,
 })
 
+// The text is read with the options it shows with, whose decimals can change
+// the plural of a unit or currency name, like "1,5 японской иены".
+const readFormat = (state: Pick<State, "format" | "step">) =>
+  displayOptions(state.format, state.step)
+
 const display = (
   value: number | null,
   state: Pick<State, "locale" | "pageLocale" | "format" | "step">
-) =>
-  formatNumber(value, localeOf(state), displayOptions(state.format, state.step))
+) => formatNumber(value, localeOf(state), readFormat(state))
 
 const isLocked = (state: State) => isDisabled(state) || state.readOnly
 
@@ -166,7 +172,7 @@ function isAndroid() {
 function numberInputApiBody(
   context: PrimitiveContext<NumberInputOptions, State, string>
 ) {
-  const { store, element } = context
+  const { store, element, options } = context
   const drags = createDragSession(context.onDestroy)
   const change = createChange(context)
   const commitValue = createCommit(context)
@@ -192,7 +198,9 @@ function numberInputApiBody(
     if (state.text.trim() === "") {
       return null
     }
-    return parseNumber(state.text, localeOf(state), state.format) ?? state.value
+    return (
+      parseNumber(state.text, localeOf(state), readFormat(state)) ?? state.value
+    )
   }
 
   // The text shows the value, formatted.
@@ -220,9 +228,8 @@ function numberInputApiBody(
   // Reports the value once an interaction ends, with the event that ended it
   // when it's the same kind as the one behind the change, so `details.event`
   // stays the type its reason lists, like a keyup for a key's step.
-  function commit(end?: Event) {
+  function commit(end?: Event, value = store.get().value) {
     clearTimeout(wheelTimer)
-    const value = store.get().value
     const last = pending
     pending = undefined
     if (sameValue(startValue, value) || !last) {
@@ -324,7 +331,7 @@ function numberInputApiBody(
         const end = el.selectionEnd ?? start
         const next = el.value.slice(0, start) + event.data + el.value.slice(end)
         if (
-          !isPartialNumber(next, localeOf(state), state.format, {
+          !isPartialNumber(next, localeOf(state), readFormat(state), {
             allowNegative: state.min < 0,
           })
         ) {
@@ -340,7 +347,7 @@ function numberInputApiBody(
         if (text.trim() === "") {
           return setValue(null, "input-change", event)
         }
-        const parsed = parseNumber(text, localeOf(state), state.format)
+        const parsed = parseNumber(text, localeOf(state), readFormat(state))
         if (parsed !== null && parsed >= state.min && parsed <= state.max) {
           setValue(parsed, "input-change", event)
         }
@@ -357,20 +364,26 @@ function numberInputApiBody(
           return commit(event)
         }
         edited = false
-        if (state.text.trim() !== "") {
-          const parsed = parseNumber(state.text, localeOf(state), state.format)
-          if (parsed !== null) {
-            setValue(
-              snapToStep(clamp(parsed, state.min, state.max), rangeOf(state)),
-              "input-commit",
-              event
-            )
-          }
-        } else if (state.value !== null) {
-          setValue(null, "input-commit", event)
+        // A controlled value arrives after this event, so its commit reports
+        // the value just asked for.
+        let asked = state.value
+        const isEmpty = state.text.trim() === ""
+        const parsed = isEmpty
+          ? null
+          : parseNumber(state.text, localeOf(state), readFormat(state))
+        const next =
+          parsed !== null
+            ? snapToStep(clamp(parsed, state.min, state.max), rangeOf(state))
+            : isEmpty
+              ? null
+              : asked
+        // Asking for the value it has would stand over a change in progress,
+        // like a step whose `onValueChange` moved focus away.
+        if (!sameValue(next, asked) && setValue(next, "input-commit", event)) {
+          asked = next
         }
         showValue()
-        commit(event)
+        commit(event, options().value === undefined ? undefined : asked)
       },
       keydown(event: KeyboardEvent) {
         const state = store.get()
@@ -535,6 +548,9 @@ function numberInputApiBody(
         el.select()
       },
       reset() {
+        if (keepsValueOnReset(options().value, options().defaultValue)) {
+          return
+        }
         edited = false
         pending = undefined
         change("value", store.get().initial, { reason: "reset" })
@@ -578,7 +594,7 @@ function numberInputApiBody(
     const typed =
       next.text.trim() === ""
         ? null
-        : parseNumber(next.text, localeOf(next), next.format)
+        : parseNumber(next.text, localeOf(next), readFormat(next))
     if (!sameValue(typed, next.value)) {
       return { text: display(next.value, next) }
     }
@@ -609,7 +625,7 @@ function numberInputApiBody(
     const typed =
       state.text.trim() === ""
         ? null
-        : parseNumber(state.text, localeOf(state), state.format)
+        : parseNumber(state.text, localeOf(state), readFormat(state))
     if (!sameValue(typed, state.value)) {
       store.set({ text: display(state.value, state) })
     }

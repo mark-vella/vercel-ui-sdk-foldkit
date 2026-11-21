@@ -144,7 +144,7 @@ list are its parts.
     /** Whether an item's value is the selected value, for object values that aren't the same object. */
     isItemEqualToValue?: (itemValue: T, value: T) => boolean
     /** Whether the first matching item is highlighted while typing, so Enter chooses it. `"always"` also highlights the selected item, or the first, when the list opens. */
-    autoHighlight?: boolean | "always"
+    autoHighlight?: boolean | "always" | "selected"
     /** With `multiple`, whether the input keeps its text after an item is chosen. */
     keepQuery?: boolean
     /** What screen readers hear once the Create part's action has been pending for a second. An empty string says nothing. */
@@ -269,6 +269,8 @@ list are its parts.
   // more per value with `multiple`. The input's attributes change with the
   // value, so reading them keeps the list of values current.
   const formInput = useHandlePart(combobox, "form-input")
+  // A textarea's value is its text, which the server renders too.
+  const { value: formValue, ...formAttrs } = $derived(formInput.slot())
   const values = $derived(
     (formInput.attrs,
     combobox.state.multiple ? combobox.api.internal.serialized() : [])
@@ -279,7 +281,7 @@ list are its parts.
 {#if items && !own()}
   <ComboboxContent fromRoot />
 {/if}
-<input {...formInput.slot()} />
+<textarea {...formAttrs}>{formValue}</textarea>
 {#each values as key (key)}
   <ValueInput owner={combobox} value={key} />
 {/each}

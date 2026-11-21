@@ -46,6 +46,8 @@ import {
   warnIfUnnamed,
 } from "../../foundation/lists/listbox-parts"
 import { flagWhileBound } from "../../foundation/kernel/bound-keys"
+import { takeTypedText } from "../../foundation/forms/form"
+import { bindFieldName } from "../../foundation/lists/field-name"
 import {
   inputState,
   listContentPart,
@@ -65,9 +67,11 @@ import { selectAllFeature } from "../../foundation/lists/listbox-select-all"
 import { idPart, openAttrs } from "../../foundation/kernel/attrs"
 import type { SlotFactory } from "../../foundation/kernel/primitive-types"
 import { formatLabels, listOf } from "../../foundation/lists/listbox-value"
+import { bindPageLocale, localeOf } from "../../foundation/text/locale"
 import { selects } from "../../foundation/kernel/selects"
 import { direct, live } from "../../foundation/kernel/live"
 import { pressKeepsFocus } from "../../foundation/focus/press-keeps-focus"
+import { on } from "../../foundation/kernel/events"
 
 type ItemProps = ComboboxItemProps<unknown> & {
   /** @internal The group the item is in. */
@@ -136,11 +140,13 @@ const unreadByItems = {
   error: [],
   labels: [],
   icons: [],
+  pageLocale: [],
   mounts: [],
   settled: [],
   presentation: [],
   prepared: [],
   groupLabels: [],
+  fieldName: [],
   visibleChips: [],
   payload: [],
   titled: [],
@@ -174,6 +180,8 @@ function collapsed(state: ComboboxState, api: ComboboxApi, value: unknown) {
 
 // The chips that don't fit, the same object until that changes.
 const overflowMemo = new WeakMap<object, ComboboxChipsOverflowState>()
+// Inputs a native label just passed a click on to, for this task.
+const labelClicked = new WeakSet<Element>()
 function overflowState(state: ComboboxState, api: ComboboxApi) {
   const all = api.internal.selection.labels()
   const labels =
@@ -266,13 +274,15 @@ const comboboxSlots = (slot: SlotFactory<ComboboxState, ComboboxApi>) => ({
         api.internal.hide({ reason: "focus-out", event })
       },
     },
-    press({ api, store }, event) {
-      if (store.get().open) {
+    press({ api, el, store }, event) {
+      if (store.get().open || (el && labelClicked.has(el))) {
         return
       }
       api.internal.show({ event, by: openerOf(event), reason: "trigger-press" })
     },
     bind(el, { api, id, store }) {
+      bindPageLocale(el, (pageLocale) => store.set({ pageLocale }))
+      bindFieldName(el, store, id)
       // A value whose label or icon only its item knows: render the list
       // hidden so the item says it, once the parts that render now have.
       const { items, itemToLabel } = api.internal.options()
@@ -285,11 +295,25 @@ const comboboxSlots = (slot: SlotFactory<ComboboxState, ComboboxApi>) => ({
       }
       // The DOM property, since an input's value attribute stops applying once someone types.
       const input = el as HTMLInputElement
+      // Only a query that changed. Text on its way into the store, or to the owner of a
+      // controlled `query`, is ahead of it, and writing the old text back moves the caret to the end.
+      let shown: string | undefined
       const write = () => {
-        if (input.value !== store.get().query) {
-          input.value = store.get().query
+        const { query } = store.get()
+        if (query === shown) {
+          return
+        }
+        shown = query
+        if (input.value !== query) {
+          input.value = query
         }
       }
+      takeTypedText(
+        input,
+        () => [store.get().query],
+        () =>
+          api.internal.typed(input.value, undefined, input.matches(":focus"))
+      )
       write()
       if (dev) {
         warnIfUnnamed(
@@ -309,10 +333,24 @@ const comboboxSlots = (slot: SlotFactory<ComboboxState, ComboboxApi>) => ({
         open: (event) =>
           api.internal.show({ event, by: "touch", reason: "trigger-press" }),
       })
+      // A native label's click reaches the input as a click of its own, which only focuses, like a select.
+      const offLabel = on(
+        el.ownerDocument,
+        "click",
+        (event) => {
+          const target = event.composedPath()[0] as Element
+          if (target !== el && target.closest?.("label")?.control === el) {
+            labelClicked.add(el)
+            setTimeout(() => labelClicked.delete(el))
+          }
+        },
+        { capture: true }
+      )
       return () => {
         off()
         offInline()
         offSheet()
+        offLabel()
       }
     },
   }),
@@ -333,6 +371,10 @@ const comboboxSlots = (slot: SlotFactory<ComboboxState, ComboboxApi>) => ({
     on: {
       ...pressKeepsFocus,
       keydown: (event, { api }) => api.internal.onTriggerKeyDown(event),
+    },
+    // An input inside the popup binds only when it opens, so the trigger reads the page's language too.
+    bind(el, { store }) {
+      bindPageLocale(el, (pageLocale) => store.set({ pageLocale }))
     },
     press({ api, store }, event) {
       api.internal.inputElement()?.focus({ preventScroll: true })
@@ -454,7 +496,11 @@ const comboboxSlots = (slot: SlotFactory<ComboboxState, ComboboxApi>) => ({
     props: { maxLabels: "number", getMoreLabel: "value" },
     state: (state, { api, props }) => {
       const labels = api.internal.selection.labels()
-      return { value: state.value, labels, label: formatLabels(labels, props) }
+      return {
+        value: state.value,
+        labels,
+        label: formatLabels(labels, props, localeOf(state)),
+      }
     },
   }),
 
@@ -569,6 +615,45 @@ const comboboxChips = /* @__PURE__ */ (() => ({
         "aria-labelledby": state.labeled ? `${id}-label` : undefined,
         ...formAttrs(state),
       }),
+      // A Field's label names the input by writing to it, so the chips take
+      // that name too, unless the combobox's label or the author names them.
+      bind(el, { api, store }) {
+        let wrote: string | undefined
+        const write = () => {
+          const own = el.getAttribute("aria-labelledby") ?? undefined
+          if (store.get().labeled || own !== wrote) {
+            return
+          }
+          const name = el.hasAttribute("aria-label")
+            ? undefined
+            : (api.internal.inputElement()?.getAttribute("aria-labelledby") ??
+              undefined)
+          if (name === wrote) {
+            return
+          }
+          wrote = name
+          if (name) {
+            el.setAttribute("aria-labelledby", name)
+          } else {
+            el.removeAttribute("aria-labelledby")
+          }
+        }
+        write()
+        const unsubscribe = store.subscribe(write)
+        const observer =
+          typeof MutationObserver === "undefined"
+            ? undefined
+            : new MutationObserver(write)
+        observer?.observe(el, {
+          attributeFilter: ["aria-labelledby", "aria-label"],
+          childList: true,
+          subtree: true,
+        })
+        return () => {
+          unsubscribe()
+          observer?.disconnect()
+        }
+      },
       on: {
         pointerdown(event, { api, el }) {
           if (event.target !== el) {

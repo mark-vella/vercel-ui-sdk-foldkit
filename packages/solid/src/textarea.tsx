@@ -5,21 +5,26 @@ import {
 } from "@ui-sdk/core/input"
 import { omit } from "solid-js"
 import { joinField, useFieldControl } from "./field-context"
-import { controlProps, elementProps, type Native } from "./text-control"
-import { usePart, usePrimitive } from "./use-primitive"
+import {
+  controlProps,
+  elementProps,
+  keepControlled,
+  type Native,
+} from "./text-control"
+import { rootScope, usePart, usePrimitive } from "./use-primitive"
 
 /**
  * A native <textarea>, wired to the Field it's in, that can grow with its text.
  * @stable
  */
-function Textarea(
+const Textarea = /* @__PURE__ */ rootScope(function Textarea(
   props: TextareaOptions & Omit<Native<"textarea", TextareaState>, "onSubmit">
 ) {
   const field = useFieldControl()
   const textarea = usePrimitive(textareaPrimitive, () => ({
     value: props.value,
     defaultValue: props.defaultValue,
-    onValueChange: props.onValueChange,
+    onValueChange: keepControlled(() => props.value, props.onValueChange),
     controller: props.controller,
     debug: props.debug,
     autoResize: props.autoResize,
@@ -50,7 +55,7 @@ function Textarea(
     joinField(field, element, "textarea"),
     "textarea"
   )
-}
+})
 
 export { createInputController } from "@ui-sdk/core/input"
 export type {

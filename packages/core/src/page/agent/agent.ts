@@ -151,6 +151,8 @@ const internalOf = (instance: PrimitiveInstance) =>
       internal?: {
         keyOf?: (value: unknown) => string
         elementOf?: (key: string) => Element | undefined
+        allowCustomValue?: () => boolean
+        options?: () => { emptyItems?: unknown }
       }
     }
   ).internal
@@ -168,10 +170,17 @@ function fromData(
     return
   }
   const out: { value: string; label: string }[] = []
+  // An item known before, like one a list also shows while its query is empty, is listed once.
+  const listed = new Set(known)
+  const push = (value: unknown, label: string) => {
+    if (!listed.has(key(value))) {
+      out.push({ value: String(value), label })
+      known?.add(key(value))
+    }
+  }
   const add = (item: unknown) => {
     if (typeof item === "string") {
-      out.push({ value: item, label: item })
-      known?.add(key(item))
+      push(item, item)
     } else if (item && typeof item === "object") {
       const entry = item as {
         type?: string
@@ -184,8 +193,7 @@ function fromData(
       if (entry.type === "group") {
         entry.items?.forEach(add)
       } else if (entry.type !== "separator") {
-        out.push({ value: String(entry.value), label: entry.label ?? "" })
-        known?.add(key(entry.value))
+        push(entry.value, entry.label ?? "")
         if (entry.disabled === true) {
           disabled?.add(key(entry.value))
         }
@@ -198,20 +206,33 @@ function fromData(
   return out
 }
 
-// A component's items as data, from its state's `items` unless its `agent` key says where they are.
+// A file input's items are the files it holds, so a secret one names none of
+// them, the way its value reads "[redacted]".
+const unnamed = (entry: Entry, items: { value: string; label: string }[]) =>
+  entry.secret && entry.component === "file-input"
+    ? items.map((item) => ({ ...item, label: "[redacted]" }))
+    : items
+
+// A component's items as data, from its state's `items` unless its `agent` key says where they
+// are, then the ones a list shows while its query is empty, like recent choices.
 function dataOf(
   entry: Entry,
   instance: PrimitiveInstance,
   disabled?: Set<string>,
-  known?: Set<string>
+  known = new Set<string>()
 ) {
-  return fromData(
+  const key = keyFor(instance)
+  const items = fromData(
     entry.agent?.items?.(instance.api) ??
       (instance.get() as { items?: unknown }).items,
     disabled,
-    keyFor(instance),
+    key,
     known
   )
+  const empty =
+    items &&
+    fromData(internalOf(instance)?.options?.().emptyItems, disabled, key, known)
+  return items && unnamed(entry, empty ? [...items, ...empty] : items)
 }
 
 // The values of the items a person can't choose, like a disabled option, from the list's data and its elements.
@@ -270,7 +291,8 @@ function takes(entry: Entry, action: string) {
   }
   return (
     declared.includes(action) ||
-    !!synonyms[action]?.some((of) => declared.includes(of))
+    (Object.hasOwn(synonyms, action) &&
+      synonyms[action].some((of) => declared.includes(of)))
   )
 }
 
@@ -336,43 +358,57 @@ function renderedItems(parts: Bound[]) {
   })
 }
 
+// `visibility: hidden` hides an element too. Chrome before 121 names the option `checkVisibilityCSS`.
+const visible = { visibilityProperty: true, checkVisibilityCSS: true }
+
 // Whether an element shows, as far as the browser can tell, and isn't hidden
 // from screen readers, like a decorative avatar. Without `checkVisibility`, a
-// `hidden` ancestor hides it.
+// `hidden` ancestor hides it. A popup animating out is already closed.
 const isShown = (el: HTMLElement) =>
-  (el.checkVisibility?.() ?? !el.closest("[hidden]")) &&
-  !el.closest('[aria-hidden="true"]')
+  (el.checkVisibility?.(visible) ?? !el.closest("[hidden]")) &&
+  !el.closest('[aria-hidden="true"], [data-ending-style]')
+
+// Inert content takes nothing from a person, like the page behind a modal
+// dialog or a carousel's slide out of view, so it takes nothing from an agent.
+function isInert(parts: Bound[]) {
+  const shown = parts.filter((part) => isShown(part.el))
+  return shown.length > 0 && shown.every((part) => part.el.closest("[inert]"))
+}
+
+// A toast's action and close, which are on the page whenever the toast is,
+// and are its buttons whatever they render as, like an action that's a link.
+const toastButtons = (parts: Bound[]) =>
+  parts
+    .filter(
+      (part) =>
+        (part.slot === "action" || part.slot === "close") && part.props.toast
+    )
+    .map((part) => part.el)
 
 // Buttons and menu items inside the component's elements, like a dialog's
 // Cancel and Delete or a menu's Remove, visible, not inert and not inside
 // `data-agent-hidden`.
 function buttonsOf(parts: Bound[]) {
-  const found = new Set<HTMLElement>()
-  for (const part of parts) {
-    for (const el of part.el.querySelectorAll<HTMLElement>(
+  const inside = parts.flatMap((part) => [
+    ...part.el.querySelectorAll<HTMLElement>(
       "button, [role=button], [role^=menuitem]"
-    )) {
-      if (
-        el.checkVisibility?.() !== false &&
-        !el.closest("[inert], [data-agent-hidden]")
-      ) {
-        found.add(el)
-      }
-    }
-  }
-  return [...found]
+    ),
+  ])
+  return [...new Set([...toastButtons(parts), ...inside])].filter(
+    (el) =>
+      el.checkVisibility?.(visible) !== false &&
+      !el.closest("[inert], [data-agent-hidden]")
+  )
 }
 
 const rootOf = (parts: Bound[]) =>
   parts.find((part) => part.slot === "root" && !part.key)?.el
 
-// The button a component is, like a Button's root, which `press` presses with no text.
+// The button a component is, like a Button's root, which `press` presses with
+// no text. A root rendered as a link is one too, like a Button's or an Avatar's.
 function ownButton(parts: Bound[]) {
   const root = rootOf(parts)
-  if (
-    root &&
-    (root.tagName === "BUTTON" || root.getAttribute("role") === "button")
-  ) {
+  if (root?.matches('button, [role="button"], a[href]')) {
     return root
   }
 }
@@ -393,7 +429,14 @@ function soleTrigger(parts: Bound[]) {
 }
 
 // The root part's state counts a group around the component, like a toggle's
-// in a disabled toggle group.
+// in a disabled toggle group, and a field's own props, like an Input's `readOnly`.
+function rootState(parts: Bound[]) {
+  const root = parts.find(
+    (part) => /^(root|group|set)$/.test(part.slot) && !part.key
+  )
+  return (root ? partState(root) : {}) as Record<string, unknown>
+}
+
 function isComponentDisabled(state: Record<string, unknown>, parts: Bound[]) {
   if (
     state.disabled === true ||
@@ -402,10 +445,8 @@ function isComponentDisabled(state: Record<string, unknown>, parts: Bound[]) {
   ) {
     return true
   }
-  const root = parts.find(
-    (part) => /^(root|group|set)$/.test(part.slot) && !part.key
-  )
-  if (root && (partState(root) as { disabled?: unknown }).disabled === true) {
+  const root = rootState(parts)
+  if (root.disabled === true || root.readOnly === true || isInert(parts)) {
     return true
   }
   const button = ownButton(parts)
@@ -527,8 +568,9 @@ function describe(entry: Entry, instance: PrimitiveInstance, parts: Bound[]) {
   }
   // The rest only when they say something, like `required: true`. A secret
   // field's search text and errors can repeat its value.
+  const root = rootState(parts)
   for (const key of shown) {
-    const value = state[key]
+    const value = state[key] ?? root[key]
     const empty = value === "" || value == null || value === false
     if (empty || (typeof value === "object" && !Object.keys(value).length)) {
       continue
@@ -552,7 +594,7 @@ function describe(entry: Entry, instance: PrimitiveInstance, parts: Bound[]) {
   // they're few, and through `query` when they may be many.
   const opens = typeof api.setOpen === "function"
   if (typeof api.setValue === "function" || entry.agent?.items) {
-    const rendered = opens ? [] : renderedItems(parts)
+    const rendered = opens ? [] : unnamed(entry, renderedItems(parts))
     const data = rendered.length ? undefined : dataOf(entry, instance)
     const items = data ? (data.length <= 10 ? data : []) : rendered
     if (items.length) {
@@ -574,9 +616,11 @@ function describe(entry: Entry, instance: PrimitiveInstance, parts: Bound[]) {
   if (confirm) {
     out.confirm = confirm
   }
-  // An open popup's buttons, and a toolbar's, which are on the page whenever it is.
+  // An open popup's buttons, and a toolbar's or a toast's, which are on the page whenever it is.
   const buttons =
-    state.open === true || parts.some((part) => part.slot === "button")
+    state.open === true ||
+    parts.some((part) => part.slot === "button") ||
+    toastButtons(parts).length
       ? buttonsOf(parts).map(textOrName)
       : []
   if (buttons.length) {
@@ -693,7 +737,7 @@ function createAgent(
   // "Username", and "region" finds "Région". Labels and rows are page text, which people other than the
   // user can write, like a display name, so a label that matches exactly doesn't beat another component
   // whose label or row holds the same words: the step is refused with both refs.
-  const find = (ref: string, action?: string) => {
+  const find = (ref: string, action?: string, text?: string) => {
     // `live` first: a component that just came back takes its old ref there.
     const shown = live()
     const byRef = shown.find(({ entry }) => entry.ref === ref)
@@ -733,16 +777,38 @@ function createAgent(
       if (meant.length === 1) {
         return meant[0]
       }
-      // An open popup is what the agent means while it's open, like the dialog a row's menu just opened.
+      // An open popup is what the agent means while it's open, like the dialog a row's menu just opened,
+      // but only among labels that match alike: one holding the words doesn't beat the exact one.
+      const exact = meant.filter(
+        ({ entry }) => entry.label && fold(entry.label) === needle
+      )
       const open = meant.filter(
         ({ instance }) => (instance.get() as { open?: boolean }).open === true
       )
-      if (open.length === 1) {
+      if (
+        open.length === 1 &&
+        (!exact.length || exact.length === meant.length)
+      ) {
         return open[0]
+      }
+      // A Button and the popups it opens are one button on the page. A press is on the
+      // Button, and a press with the text of a button inside a popup is on that popup.
+      const [own, ...others] = meant.filter(({ parts }) => ownButton(parts))
+      if (action === "press" && own && !others.length) {
+        const el = ownButton(own.parts)!
+        const popups = meant.filter((found) => found !== own)
+        if (popups.every(({ parts }) => soleTrigger(parts) === el)) {
+          if (text === undefined || fold(textOrName(el)) === fold(text)) {
+            return own
+          }
+          if (popups.length === 1) {
+            return popups[0]
+          }
+        }
       }
       if (near.length > 1) {
         throw new Error(
-          `"${ref}" names ${near.length} components: ${near.map(({ entry }) => described(entry)).join(", ")}. Use a ref.`
+          `"${ref}" names ${near.length} components: ${near.map(({ entry }) => described(entry)).join(", ")}. Use a ref. A page tells them apart with a word in one label the other lacks, like a verb or the row's name.`
         )
       }
     }
@@ -1071,9 +1137,9 @@ function createAgent(
   }
 
   // Whether `find` names one component now.
-  const shows = (ref: string, action?: string) => {
+  const shows = (ref: string, action?: string, text?: string) => {
     try {
-      find(ref, action)
+      find(ref, action, text)
       return true
     } catch {
       return false
@@ -1084,9 +1150,9 @@ function createAgent(
   // closed accordion section opens in turn and goes back, and the one section
   // that shows the component opens again. A name two sections share, like
   // Deploy failures under Email and under Slack, is refused, not guessed.
-  async function reveal(ref: string, action?: string) {
+  async function reveal(ref: string, action?: string, text?: string) {
     try {
-      return find(ref, action)
+      return find(ref, action, text)
     } catch (missing) {
       const holders: { entry: Entry; open: () => unknown; section: string }[] =
         []
@@ -1099,7 +1165,8 @@ function createAgent(
         if (
           typeof api.open !== "function" ||
           typeof api.setValue !== "function" ||
-          !Array.isArray(value)
+          !Array.isArray(value) ||
+          isComponentDisabled(instance.get() as Record<string, unknown>, parts)
         ) {
           continue
         }
@@ -1121,7 +1188,7 @@ function createAgent(
           const open = () => asAgent(() => api.open!(item.value))
           open()
           await frames()
-          if (shows(ref, action)) {
+          if (shows(ref, action, text)) {
             holders.push({ entry, open, section: item.label })
           }
           asAgent(() => api.setValue!(value))
@@ -1131,7 +1198,7 @@ function createAgent(
       if (holders.length === 1) {
         holders[0].open()
         await frames()
-        return find(ref, action)
+        return find(ref, action, text)
       }
       if (holders.length > 1) {
         const [{ entry, section }] = holders
@@ -1155,7 +1222,7 @@ function createAgent(
   }
 
   // `registerTools`' own `allow`, for the calls the browser's agent makes,
-  // and the signal that agent aborts when it gives a call up.
+  // and the signal of the running `act`, aborted when its caller gives up.
   let callerAllow: Allow | undefined
   let callerSignal: AbortSignal | undefined
 
@@ -1229,7 +1296,11 @@ function createAgent(
     if (typeof action !== "string" || !action) {
       throw new Error(`A step on "${ref}" needs an action, like "press".`)
     }
-    const { entry, instance, parts } = await reveal(ref, action)
+    const { entry, instance, parts } = await reveal(
+      ref,
+      action,
+      action === "press" && typeof args[0] === "string" ? args[0] : undefined
+    )
     const { actions, disabled } = describe(entry, instance, parts)
     // A step is asked about before anything it does, and again when finding
     // its target changed what `allow` would see, like the item a label names
@@ -1316,25 +1387,69 @@ function createAgent(
           `${entry.component} ${entry.ref} takes no ${action} now. It takes: ${actions.join(", ") || "nothing"}.${actions.includes("press") ? pressable(instance) : ""}`
         )
       }
+      // Command's `run` takes one of its commands. Another component's own `run` takes what it says.
+      const runsCommand = action === "run" && entry.component === "command"
+      // A run with no command runs the highlighted one, so it's named here, where its marks are read
+      // and the approved one is the one that runs.
+      if (runsCommand && args[0] == null) {
+        const highlighted = (instance.get() as { value?: unknown }).value
+        if (highlighted == null) {
+          throw new Error(
+            `Name the command to run in ${entry.label ?? entry.component} (${entry.ref}).`
+          )
+        }
+        args = [highlighted, ...args.slice(1)]
+      }
+      // The api reads a list as the command whose value is its text, so only that
+      // text names the command whose marks are read.
+      if (runsCommand && typeof args[0] !== "string") {
+        throw new Error(
+          `Name one command to run in ${entry.label ?? entry.component} (${entry.ref}), by its value or label.`
+        )
+      }
+      // A combobox with `allowCustomValue` takes text that isn't an item.
+      const closed =
+        entry.agent?.closed && !internalOf(instance)?.allowCustomValue?.()
+      const opens = "setOpen" in (instance.api as object)
       // A number from text, like "90 days" on a slider, since a slider or number field given text would hold no number.
       const state = instance.get() as {
         value?: unknown
         min?: unknown
         max?: unknown
       }
+      const key = keyFor(instance)
+      // A value it already holds stays, like a chip whose item the list no longer shows.
+      const holds = (value: unknown) =>
+        [state.value]
+          .flat()
+          .some((held) => held != null && key(held) === key(value))
       const numeric =
         typeof state.min === "number" ||
         typeof state.max === "number" ||
         typeof state.value === "number"
       if (action === "setValue" && numeric && typeof args[0] === "string") {
         const number = Number.parseFloat(args[0])
-        if (Number.isNaN(number)) {
+        // Grouped digits, like "1,499.5", would read as their first group.
+        const rest = args[0]
+          .trim()
+          .replace(/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/i, "")
+        if (Number.isNaN(number) || /^[\s,.']*\d/.test(rest)) {
           throw new Error(`${entry.component} ${entry.ref} takes a number.`)
         }
         args = [
           Array.isArray(state.value) ? [number] : number,
           ...args.slice(1),
         ]
+      }
+      // One value for a component that holds a list, like a multiple select's, is a list of one.
+      // A token input reads its own text.
+      if (
+        action === "setValue" &&
+        Array.isArray(state.value) &&
+        typeof args[0] === "string" &&
+        typeof entry.options?.value !== "function"
+      ) {
+        args = [[args[0]], ...args.slice(1)]
       }
       // The disabled items this step saw while it opened the list, if it did.
       let whileOpen: Set<string> | undefined
@@ -1354,7 +1469,7 @@ function createAgent(
             ? await listItems(entry, instance, askToOpen, seeOpen)
             : data?.length
               ? data
-              : renderedItems(bound(instance))
+              : unnamed(entry, renderedItems(bound(instance)))
         if (!items.some((item) => item.value === args[0])) {
           const name = `${entry.label ?? entry.component} (${entry.ref})`
           const found = items.filter((item) => fold(item.label) === label)
@@ -1363,24 +1478,53 @@ function createAgent(
               `"${args[0]}" names ${found.length} items in ${name}: ${found.map((item) => item.value).join(", ")}. Use a value.`
             )
           }
-          // A closed list refuses text that names none of its items, but a
-          // select's search text isn't an item. The first 20 keep the error short.
+          // A closed list refuses text that names none of its items, but a select's
+          // search text isn't an item. Data with no items, or a popup that opened
+          // and showed none, is a list with none. The first 20 keep the error short.
           if (found.length === 1) {
             args = [found[0].value, ...args.slice(1)]
             named = true
           } else if (
-            items.length &&
-            entry.agent?.closed &&
-            action !== "setQuery"
+            (items.length || data || opens) &&
+            closed &&
+            action !== "setQuery" &&
+            !holds(args[0])
           ) {
             throw new Error(
-              `No item "${args[0]}" in ${name}. Its items: ${items
-                .slice(0, 20)
-                .map((item) => item.label)
-                .join(", ")}${items.length > 20 ? ", …" : ""}.`
+              `No item "${args[0]}" in ${name}. Its items: ${
+                items
+                  .slice(0, 20)
+                  .map((item) => item.label)
+                  .join(", ") || "none"
+              }${items.length > 20 ? ", …" : ""}.`
             )
           }
         }
+      }
+      // A step can't pass a `File`, so a file input's file is named by its item's value or name.
+      if (action === "removeFile" && typeof args[0] === "string") {
+        const key = keyFor(instance)
+        const files = (instance.get() as { value?: unknown[] }).value ?? []
+        const file = files.find((value) => key(value) === args[0])
+        if (file === undefined) {
+          throw new Error(
+            `No file "${args[0]}" in ${entry.label ?? entry.component} (${entry.ref}). Its files: ${
+              (dataOf(entry, instance) ?? [])
+                .map((item) => item.label)
+                .join(", ") || "none"
+            }.`
+          )
+        }
+        args = [file, ...args.slice(1)]
+      }
+      if (
+        entry.component === "file-input" &&
+        (action === "setValue" || action === "addFiles") &&
+        [args[0]].flat().some((value) => !(value instanceof File))
+      ) {
+        throw new Error(
+          `${entry.label ?? entry.component} (${entry.ref}) takes files, and a step's text isn't one. Leave choosing a file to the person. removeFile and clear take the files it holds.`
+        )
       }
       // Each label in a list of values, like a multiple combobox's ["Theo Laurent"], the same way.
       if (
@@ -1411,21 +1555,24 @@ function createAgent(
       const elementOf = internalOf(instance)?.elementOf
       if (
         action === "setValue" &&
-        entry.agent?.closed &&
+        closed &&
         args[0] != null &&
         typeof args[0] !== "string"
       ) {
         const known = new Set<string>()
-        dataOf(entry, instance, undefined, known)
+        const data = dataOf(entry, instance, undefined, known)
         const items = await listItems(entry, instance, askToOpen, seeOpen)
         for (const item of items) {
           known.add(item.value)
         }
-        const key = keyFor(instance)
         const unknown = (Array.isArray(args[0]) ? args[0] : [args[0]]).find(
-          (value) => !known.has(key(value)) && !elementOf?.(key(value))
+          (value) =>
+            !known.has(key(value)) && !holds(value) && !elementOf?.(key(value))
         )
-        if ((items.length || elementOf) && unknown !== undefined) {
+        if (
+          (items.length || elementOf || data || opens) &&
+          unknown !== undefined
+        ) {
           throw new Error(
             `No item ${JSON.stringify(unknown)} in ${entry.label ?? entry.component} (${entry.ref}).`
           )
@@ -1439,21 +1586,55 @@ function createAgent(
       if (
         entry.component !== "autocomplete" &&
         args[0] !== undefined &&
-        ["setValue", "setChecked", "select", "open", "toggle"].includes(action)
+        (["setValue", "setChecked", "select", "open", "toggle"].includes(
+          action
+        ) ||
+          runsCommand)
       ) {
         const value = (instance.get() as Record<string, unknown>)[
           action === "setChecked" ? "checked" : "value"
         ]
-        const key = keyFor(instance)
         const held = (Array.isArray(value) ? value : [value]).map(key)
-        // Options that render only while the list is open are read by opening it, now. Only
-        // a choice opens it: a popup's open() takes a payload, not an item.
-        if (!whileOpen && (action === "setValue" || action === "select")) {
-          await listItems(entry, instance, askToOpen, seeOpen)
-        }
         const chosen = named
           ? [args[0] as string]
           : (Array.isArray(args[0]) ? args[0] : [args[0]]).map(key)
+        // Options that render only while the list is open are read by opening it, now. Only
+        // a choice opens it: a popup's open() takes a payload, not an item.
+        if (!whileOpen && (action === "setValue" || action === "select")) {
+          await listItems(
+            entry,
+            instance,
+            askToOpen,
+            seeOpen,
+            chosen.filter((item) => !held.includes(item))
+          )
+        }
+        // A suggestion for an empty query that the open list didn't show, like one a
+        // query hides, has no element to read its marks from, and a person can't choose it.
+        const empty = openParts.some((part) => part.key)
+          ? fromData(
+              internalOf(instance)?.options?.().emptyItems,
+              undefined,
+              key
+            )
+          : undefined
+        const unshown = chosen.find(
+          (item) =>
+            !held.includes(item) &&
+            empty?.some((suggestion) => suggestion.value === item) &&
+            !elementOf?.(item) &&
+            ![...bound(instance), ...openParts].some(
+              (part) => part.key === item
+            )
+        )
+        if (unshown !== undefined) {
+          const label =
+            empty?.find((suggestion) => suggestion.value === unshown)?.label ||
+            unshown
+          throw new Error(
+            `"${label}" isn't shown in ${entry.label ?? entry.component} (${entry.ref}) now. Set the query that shows it, then choose it.`
+          )
+        }
         // Read again once `allow` answers, since an item can turn disabled while the person decides.
         refuseBlocked = () => {
           const disabled = new Set([
@@ -1479,14 +1660,42 @@ function createAgent(
           )
         }
         refuseBlocked()
+        // A command the query or page hides has no element, so none of its marks.
+        const hidden = runsCommand
+          ? chosen.find(
+              (item) =>
+                !elementOf?.(item) &&
+                !bound(instance).some((part) => part.key === item)
+            )
+          : undefined
+        if (hidden !== undefined) {
+          const label =
+            (dataOf(entry, instance) ?? []).find(
+              (item) => item.value === hidden
+            )?.label || hidden
+          throw new Error(
+            `"${label}" isn't shown in ${entry.label ?? entry.component} (${entry.ref}) now. Set the query or page that shows it, then run it.`
+          )
+        }
       }
       run = () => fn(...args)
+    }
+    // Replacing or clearing a value also asks the items it takes out, so
+    // dropping a marked selection needs a person just as adding it does.
+    const changed = () => {
+      if (action !== "setValue" && !/^clear/.test(action)) {
+        return args[0]
+      }
+      const current = (instance.get() as { value?: unknown }).value
+      return [args[0], current]
+        .flat()
+        .filter((value) => value !== undefined && value !== null)
     }
     // A press asks the button it clicks, and any other step the component's
     // own elements and the item it names, so a marked change has no unmarked
     // way around it, like choosing a marked menu item by its value.
     const targets = () =>
-      press ? [press.button, ...targetsOf()] : targetsOf(args[0])
+      press ? [press.button, ...targetsOf()] : targetsOf(changed())
     const askToRun = () =>
       press
         ? ask(args, [press.button], `press "${textOrName(press.button)}"`)
@@ -1614,19 +1823,34 @@ function createAgent(
   }
 
   // A list's items: from its data, from the page, or, for a step that
-  // `beforeOpen` lets, by opening it for a moment.
+  // `beforeOpen` lets, by opening it for a moment. `chosen` are the items the
+  // step is about to choose.
   async function listItems(
     entry: Entry,
     instance: PrimitiveInstance,
     beforeOpen?: () => Promise<unknown>,
-    whileOpen?: (disabled: Set<string>, parts: Bound[]) => void
+    whileOpen?: (disabled: Set<string>, parts: Bound[]) => void,
+    chosen: string[] = []
   ) {
     const state = instance.get() as Record<string, unknown>
     const api = instance.api as { setOpen?: (open: boolean) => void }
-    let items = dataOf(entry, instance) ?? renderedItems(bound(instance))
+    const known = new Set<string>()
+    const data = dataOf(entry, instance, undefined, known)
+    let items = data ?? unnamed(entry, renderedItems(bound(instance)))
+    // Data says what the items are, not what the page marked on them: a mark,
+    // like `data-agent-confirm`, is on an item's element. So a chosen item
+    // with no element in the page is looked for by opening the list too.
+    const elementOf = internalOf(instance)?.elementOf
+    const unseen = () =>
+      chosen.some(
+        (item) =>
+          known.has(item) &&
+          !elementOf?.(item) &&
+          !bound(instance).some((part) => part.key === item)
+      )
     // An `agent` key's items are all it has, so opening it shows no more.
     if (
-      !items.length &&
+      ((!data && !items.length) || unseen()) &&
       !entry.agent?.items &&
       beforeOpen &&
       api.setOpen &&
@@ -1634,16 +1858,20 @@ function createAgent(
     ) {
       await beforeOpen()
       asAgent(() => api.setOpen!(true))
+      let shown = renderedItems(bound(instance))
+      // Items that load can take a while. Ones the data already lists mount with the list.
       for (
         let tries = 0;
-        tries < 60 && !(items = renderedItems(bound(instance))).length;
+        tries < (data ? 4 : 60) && (!shown.length || unseen());
         tries++
       ) {
         await frames()
+        shown = renderedItems(bound(instance))
       }
-      if (items.length) {
+      if (shown.length) {
         whileOpen?.(disabledItems(entry, instance), bound(instance))
       }
+      items = data ?? shown
       asAgent(() => api.setOpen!(false))
       await frames()
     }
@@ -1663,6 +1891,13 @@ function createAgent(
     const touched = new Set<string>()
     let error: { step: number; message: string } | undefined
     for (const [index, step] of steps.entries()) {
+      if (callerSignal?.aborted) {
+        error = {
+          step: index,
+          message: `${step.action} on ${step.ref} was cancelled.`,
+        }
+        break
+      }
       try {
         const prior = capture()
         const { ref, result } = await perform(
@@ -1797,7 +2032,7 @@ function createAgent(
       } else if (text) {
         // A list whose items match, from its data or the page, without opening it.
         const items = matching(
-          dataOf(entry, instance) ?? renderedItems(parts),
+          dataOf(entry, instance) ?? unnamed(entry, renderedItems(parts)),
           text
         )
         if (items.length) {
@@ -1813,6 +2048,31 @@ function createAgent(
     return capped(found)
   }
 
+  // A closed tooltip on a listed component says what that component's label
+  // or description already says, so the snapshot leaves it out.
+  const echoesTrigger = (
+    item: ReturnType<typeof scan>[number],
+    found: ReturnType<typeof scan>
+  ) => {
+    if (
+      item.entry.component !== "tooltip" ||
+      (item.instance.get() as { open?: boolean }).open
+    ) {
+      return false
+    }
+    const trigger = item.parts.find((part) => part.slot === "trigger")?.el
+    return (
+      !!trigger &&
+      found.some(
+        (other) =>
+          other !== item &&
+          other.parts.some(
+            (part) => part.el === trigger || trigger.contains(part.el)
+          )
+      )
+    )
+  }
+
   // One `act` or `query` at a time, in the order they were called. While a
   // step waits on `allow`, like a confirm the person must answer, another
   // call can't run, so an agent can't press that confirm itself.
@@ -1823,6 +2083,22 @@ function createAgent(
     return next
   }
 
+  const turn = (
+    input: { steps: AgentStep[] },
+    allow?: Allow,
+    signal?: AbortSignal
+  ) =>
+    inTurn(async () => {
+      callerAllow = allow
+      callerSignal = signal
+      try {
+        return await act(input.steps ?? [])
+      } finally {
+        callerAllow = undefined
+        callerSignal = undefined
+      }
+    })
+
   const agent = {
     /**
      * Every component on the page, as an agent sees it, then the ones that
@@ -1832,9 +2108,10 @@ function createAgent(
      * component: "more", more, use: "query" }`, how many were left out.
      */
     snapshot: () => {
-      const shown = scan().map(({ entry, instance, parts }) =>
-        describe(entry, instance, parts)
-      )
+      const found = scan()
+      const shown = found
+        .filter((item) => !echoesTrigger(item, found))
+        .map(({ entry, instance, parts }) => describe(entry, instance, parts))
       const all = [...shown, ...offPage.values()]
       if (all.length <= limit) {
         return all
@@ -1854,10 +2131,11 @@ function createAgent(
      * together. A step names its component by ref, or by its label or row
      * text, whole words regardless of case and accents, so it can reach one
      * an earlier step brought onto the page. Stops at the first step that
-     * fails, and says which.
+     * fails, and says which. When `signal` aborts, a step waiting on `allow`
+     * fails as cancelled and later steps don't run.
      */
-    act: (input: { steps: AgentStep[] }) =>
-      inTurn(() => act(input.steps ?? [])),
+    act: (input: { steps: AgentStep[] }, options?: { signal?: AbortSignal }) =>
+      turn(input, undefined, options?.signal),
     /**
      * Finds components without listing the page. `text` matches a
      * component's label or row text by whole words, and a list's items, which
@@ -1884,18 +2162,7 @@ function createAgent(
   guardedActions.set(agent.act, (steps, guard) =>
     inTurn(() => act(steps, guard))
   )
-  allowing.set(agent, (input, allow, signal) =>
-    inTurn(async () => {
-      callerAllow = allow
-      callerSignal = signal
-      try {
-        return await act(input.steps ?? [])
-      } finally {
-        callerAllow = undefined
-        callerSignal = undefined
-      }
-    })
-  )
+  allowing.set(agent, turn)
   return agent
 }
 

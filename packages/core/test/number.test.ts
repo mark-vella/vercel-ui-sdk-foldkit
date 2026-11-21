@@ -126,6 +126,14 @@ describe("parsing", () => {
     expect(parseNumber("1.2.3", "en-US")).toBe(null)
   })
 
+  test("rejects a group separator after the decimal one", () => {
+    expect(parseNumber("1,234.98,7654", "en-US")).toBe(null)
+    expect(parseNumber("1,5.3", "de-DE")).toBe(null)
+    expect(isPartialNumber("1.5,", "en-US")).toBe(false)
+    expect(isPartialNumber("1,234.5", "en-US")).toBe(true)
+    expect(parseNumber("1 234,5", "fr-FR")).toBe(1234.5)
+  })
+
   test("reads the locale's separators", () => {
     expect(parseNumber("1.234,5", "de-DE")).toBe(1234.5)
     expect(parseNumber("1 234,5", "fr-FR")).toBe(1234.5)
@@ -137,6 +145,16 @@ describe("parsing", () => {
     expect(parseNumber("12,5 %", "de-DE", { style: "percent" })).toBe(0.125)
     expect(parseNumber("1,5", "de-DE", { maximumFractionDigits: 0 })).toBe(1.5)
     expect(parseNumber("1,5", "de-DE", { useGrouping: false })).toBe(1.5)
+  })
+
+  test("reads the full-width digits East Asian input methods commit", () => {
+    expect(parseNumber("１２", "ja-JP")).toBe(12)
+    expect(parseNumber("１２．５", "ja-JP")).toBe(12.5)
+    expect(parseNumber("１，２３４", "zh-CN")).toBe(1234)
+    expect(parseNumber("－１２", "ja-JP")).toBe(-12)
+    expect(
+      parseNumber("￥１２", "ja-JP", { style: "currency", currency: "JPY" })
+    ).toBe(12)
   })
 
   test("reads accounting negatives in parentheses", () => {
@@ -254,6 +272,54 @@ describe("@ui-sdk/core/number", () => {
       "1 km – 3 km"
     )
     expect(formatNumberRange(1, Number.NaN, "en-US")).toBe("")
+  })
+
+  test("a long unit or currency name reads back in every plural form", () => {
+    const km = {
+      style: "unit",
+      unit: "kilometer",
+      unitDisplay: "long",
+    } as const
+    for (const [locale, values] of [
+      ["ru", [1, 2, 5, 21, 50, 1.5]],
+      ["pl", [1, 2, 5, 22, 1.5]],
+    ] as const) {
+      for (const value of values) {
+        expect(parseNumber(formatNumber(value, locale, km), locale, km)).toBe(
+          value
+        )
+      }
+    }
+    const euro = {
+      style: "currency",
+      currency: "EUR",
+      currencyDisplay: "name",
+    } as const
+    expect(parseNumber(formatNumber(2, "lt", euro), "lt", euro)).toBe(2)
+  })
+
+  test("a value a locale writes as a word alone reads back, with its sign", () => {
+    const days = { style: "unit", unit: "day", unitDisplay: "long" } as const
+    for (const locale of ["ar", "he"]) {
+      for (const value of [2, -2, 3]) {
+        const text = formatNumber(value, locale, days)
+        expect(parseNumber(text, locale, days)).toBe(value)
+        expect(isPartialNumber(text, locale, days)).toBe(true)
+      }
+    }
+    expect(formatNumber(-2, "ar", days)).not.toBe(formatNumber(2, "ar", days))
+    const whole = { ...days, maximumFractionDigits: 0 }
+    expect(parseNumber(formatNumber(2, "ar", whole), "ar", whole)).toBe(2)
+    const hanidec = { numberingSystem: "hanidec" }
+    expect(formatNumber(-2, "zh", hanidec)).toBe(
+      new Intl.NumberFormat("zh", hanidec).format(-2)
+    )
+  })
+
+  test("formatNumberRange writes both ends whole when both are negative", () => {
+    expect(formatNumberRange(-0.05, -0.02, "en-US", { style: "percent" })).toBe(
+      "-5% – -2%"
+    )
   })
 
   test("formatNumberToParts splits a value into its digits and symbols", () => {

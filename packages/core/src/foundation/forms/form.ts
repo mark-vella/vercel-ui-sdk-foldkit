@@ -8,6 +8,7 @@
 //   ElementInternals with the binder from form-internals.ts, and forwards
 //   their form callbacks there. `bindInternals` reports the value and
 //   validity through it.
+import { takeEarlyText } from "../kernel/early-text"
 import { documentOrder } from "../kernel/order"
 import { trusted } from "../kernel/trusted"
 import { afterReset, writeValue, writingFromScript } from "./value"
@@ -128,26 +129,34 @@ function onValidityChange(listener: (el: HTMLElement) => void) {
 // <Activity>, picks up what the element already carries.
 const heldMessages = new WeakMap<
   HTMLInputElement,
-  { message: string; app: string }
+  { message: string; app: string; flag?: ValidityFlag }
 >()
+
+type ValidityFlag = Exclude<keyof ValidityState, "valid">
 
 // Sets a native control's custom validity from a component's own check, like a
 // date picker's text that isn't a date, and tells fields around it. An empty
 // message gives the control back the message the app had set, unless the app
 // set another one since. A control barred from validation, like a disabled
 // one, reports no message, so there it's taken to still hold the component's.
-function setComponentValidity(el: HTMLInputElement, message: string) {
+function setComponentValidity(
+  el: HTMLInputElement,
+  message: string,
+  flag?: ValidityFlag
+) {
   const held = heldMessages.get(el)
-  if ((held?.message ?? "") === message) {
+  if ((held?.message ?? "") === message && held?.flag === flag) {
     return
   }
   if (message) {
     if (held) {
       held.message = message
+      held.flag = flag
     } else {
       heldMessages.set(el, {
         message,
         app: el.validity.customError ? el.validationMessage : "",
+        flag,
       })
     }
     el.setCustomValidity(message)
@@ -158,6 +167,15 @@ function setComponentValidity(el: HTMLInputElement, message: string) {
     }
   }
   validityChanged(el)
+}
+
+// The flag a component's message stands for, like rangeUnderflow, which a
+// custom validity can't set on a native control.
+function componentFlagOf(el: HTMLElement) {
+  const held = heldMessages.get(el as HTMLInputElement)
+  return held && (el as HTMLInputElement).validationMessage === held.message
+    ? held.flag
+    : undefined
 }
 
 const blocksImplicitSubmission = new Set([
@@ -175,6 +193,27 @@ const blocksImplicitSubmission = new Set([
   "number",
 ])
 
+// A Date Input's and Time Input's segments. A browser counts each one as a
+// text field that blocks implicit submission, but a native date input as none.
+const segments = new WeakSet<HTMLInputElement>()
+const nudged = new WeakSet<Event>()
+
+// `form.elements` leaves out image buttons, so this reads the form's tree.
+const defaultButton = (form: HTMLFormElement) =>
+  Array.from(
+    (form.getRootNode() as ParentNode).querySelectorAll<
+      HTMLButtonElement | HTMLInputElement
+    >("button, input[type=submit], input[type=image]")
+  ).find(
+    (el) => el.form === form && (el.type === "submit" || el.type === "image")
+  )
+
+const blocking = (elements: Element[]) =>
+  elements.filter(
+    (el): el is HTMLInputElement =>
+      el instanceof HTMLInputElement && blocksImplicitSubmission.has(el.type)
+  )
+
 // Enter on a checkbox, switch or radio submits its form, like it does on a
 // native one: it clicks the default button, or submits a form without one
 // when nothing else claims Enter.
@@ -182,25 +221,55 @@ function submitImplicitly(form: HTMLFormElement | null | undefined) {
   if (!form) {
     return
   }
-  const elements = Array.from(form.elements)
-  const button = elements.find(
-    (el) =>
-      (el instanceof HTMLButtonElement && el.type === "submit") ||
-      (el instanceof HTMLInputElement &&
-        (el.type === "submit" || el.type === "image"))
-  ) as HTMLButtonElement | HTMLInputElement | undefined
+  const button = defaultButton(form)
   if (button) {
     if (!button.disabled) {
       button.click()
     }
     return
   }
-  const blocking = elements.filter(
-    (el) =>
-      el instanceof HTMLInputElement && blocksImplicitSubmission.has(el.type)
-  )
-  if (blocking.length <= 1) {
+  if (
+    blocking(Array.from(form.elements)).filter((el) => !segments.has(el))
+      .length <= 1
+  ) {
     form.requestSubmit()
+  }
+}
+
+// Enter in a form whose only text field sits beside segments, or in a segment
+// of a form with no other, submits it, which the browser doesn't.
+function bindSegmentSubmit(input: HTMLInputElement) {
+  segments.add(input)
+  const doc = input.ownerDocument
+  const onKeydown = (event: KeyboardEvent) => {
+    const target = event.composedPath()[0]
+    const form = input.form
+    if (
+      !form ||
+      event.key !== "Enter" ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      nudged.has(event) ||
+      !(target instanceof HTMLInputElement) ||
+      target.form !== form ||
+      !blocksImplicitSubmission.has(target.type)
+    ) {
+      return
+    }
+    nudged.add(event)
+    const fields = blocking(Array.from(form.elements))
+    if (
+      !defaultButton(form) &&
+      fields.length > 1 &&
+      fields.filter((el) => !segments.has(el)).length <= 1
+    ) {
+      form.requestSubmit()
+    }
+  }
+  doc.addEventListener("keydown", onKeydown)
+  return () => {
+    segments.delete(input)
+    doc.removeEventListener("keydown", onKeydown)
   }
 }
 
@@ -458,7 +527,10 @@ function bindInternals(
   return attached ? attached.bind(el, attached.internals, options) : () => {}
 }
 
-let labelCount = 0
+// Shared on `globalThis` like anchor names, so two copies of core never give two labels one id.
+const labelCount = ((globalThis as Record<symbol, unknown>)[
+  Symbol.for("ui-sdk.label-ids@1")
+] ??= { count: 0 }) as { count: number }
 
 const fieldControlId = (fieldId: string) => `${fieldId}-control`
 
@@ -529,7 +601,7 @@ function labelledBy(
     const labels = findLabels()
     for (const label of labels) {
       if (!label.id) {
-        label.id = `ui-sdk-label-${++labelCount}`
+        label.id = `ui-sdk-label-${++labelCount.count}`
       }
     }
     const ids = labels.map((label) => label.id).join(" ")
@@ -551,14 +623,44 @@ function labelledBy(
   return () => watch.removeEventListener("focusin", update)
 }
 
+// Text typed before the page's script ran goes in as typing. A field can show more
+// than one text, like a date before and after its root reads the page's language.
+// Text a framework wrote over as it hydrated goes in once hydration is done.
+function takeTypedText(
+  input: HTMLInputElement,
+  shown: () => string[],
+  take: () => void
+) {
+  const typed = () =>
+    input.value !== input.defaultValue && !shown().includes(input.value)
+  const text = takeEarlyText(input)
+  if (typed()) {
+    take()
+    return
+  }
+  if (text === undefined) {
+    return
+  }
+  queueMicrotask(() => {
+    if (input.isConnected && !typed()) {
+      input.value = text
+      if (typed()) {
+        take()
+      }
+    }
+  })
+}
+
 export {
   associate,
   type Association,
   attachFormInternals,
   bindHiddenInput,
+  bindSegmentSubmit,
   bindInternals,
   bindValueInput,
   claimInvalidFocus,
+  componentFlagOf,
   dispatchChange,
   elementMoved,
   fieldControlId,
@@ -577,6 +679,7 @@ export {
   onValidityChange,
   setComponentValidity,
   submitImplicitly,
+  takeTypedText,
   validityChanged,
   valueMissingMessage,
   watchFieldsets,

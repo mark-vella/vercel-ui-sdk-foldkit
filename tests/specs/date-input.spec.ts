@@ -260,6 +260,28 @@ test("Enter submits the form with what was typed", async ({ page, open }) => {
   )
 })
 
+test("Enter submits a form with no submit button, in a segment or the form's one text field", async ({
+  page,
+  open,
+}) => {
+  await open("date-input", { date: "2026-11-02", time: "09:30" })
+  await page
+    .getByRole("button", { name: "Save" })
+    .evaluate((button: HTMLButtonElement) => {
+      button.form!.insertAdjacentHTML(
+        "beforeend",
+        `<input aria-label="Note" name="note">`
+      )
+      button.remove()
+    })
+  await segment(page, "month").click()
+  await page.keyboard.press("Enter")
+  await expect(submitted(page)).toContainText('["start","2026-11-02"]')
+  await page.getByRole("textbox", { name: "Note" }).fill("Soon")
+  await page.getByRole("textbox", { name: "Note" }).press("Enter")
+  await expect(submitted(page)).toContainText('["note","Soon"]')
+})
+
 test("resetting the form brings back the default date", async ({
   page,
   open,
@@ -324,4 +346,37 @@ test("a disabled date can't be focused", async ({ page, open }) => {
   await open("date-input", { disabled: "" })
   await expect(segment(page, "month")).toBeDisabled()
   await expect(group(page)).toHaveAttribute("data-disabled", "")
+})
+
+const compose = async (page: import("@playwright/test").Page, text: string) => {
+  const session = await page.context().newCDPSession(page)
+  await session.send("Input.imeSetComposition", {
+    text,
+    selectionStart: text.length,
+    selectionEnd: text.length,
+  })
+  await session.send("Input.insertText", { text })
+  await session.detach()
+}
+
+test("digits committed through an input method fill the segment", async ({
+  page,
+  open,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== "chromium",
+    "Only Chromium can drive an input method."
+  )
+  await open("date-input")
+  await segment(page, "month").click()
+  await compose(page, "11")
+  await segment(page, "day").click()
+  await compose(page, "4")
+  await segment(page, "year").click()
+  await compose(page, "２０２６")
+  expect(await shown(page)).toBe("11/04/2026")
+  await expect
+    .poll(() => lastAction(page))
+    .toBe(dateInputAction.change("date", "2026-11-04", "input-change"))
 })

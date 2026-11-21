@@ -25,7 +25,6 @@ import type { JSX } from "@solidjs/web"
 import {
   createContext,
   createEffect,
-  createSignal,
   createUniqueId,
   merge,
   omit,
@@ -48,8 +47,10 @@ import {
 } from "./popup"
 import {
   createParts,
+  ownChildren,
   providePrimitive,
   renderStatic,
+  rootScope,
   useAround,
   usePart,
   usePrimitive,
@@ -114,9 +115,10 @@ type SelectProps<
  * `multiple` makes the value a list.
  * @stable
  */
-function Select<T = string, Multiple extends boolean | undefined = false>(
-  props: SelectProps<T, Multiple>
-) {
+const Select = /* @__PURE__ */ rootScope(function Select<
+  T = string,
+  Multiple extends boolean | undefined = false,
+>(props: SelectProps<T, Multiple>) {
   const field = useFieldControl()
   const options = omit(props, "children", "container")
   const select = usePrimitive(selectPrimitive, () => ({
@@ -138,26 +140,29 @@ function Select<T = string, Multiple extends boolean | undefined = false>(
       }
     }
   )
-  // Written by a SelectContent among the children, while the children render.
-  const [hasContent, setHasContent] = createSignal(false, { ownedWrite: true })
   return (
     <SelectContext value={select}>
       <ContainerContext value={() => props.container}>
-        {providePrimitive(select, () => (
-          <>
-            <OwnContentContext value={setHasContent}>
+        {providePrimitive(select, () => {
+          const [own, hasContent] = ownChildren((register) => (
+            <OwnContentContext value={register}>
               {props.children}
             </OwnContentContext>
-            <Show when={props.items && !hasContent()}>
-              <SelectContent />
-            </Show>
-            {formInputs(select, () => props.multiple)}
-          </>
-        ))}
+          ))
+          return (
+            <>
+              {own()}
+              <Show when={props.items && !hasContent()}>
+                <SelectContent />
+              </Show>
+              {formInputs(select, () => props.multiple)}
+            </>
+          )
+        })}
       </ContainerContext>
     </SelectContext>
   )
-}
+})
 
 /**
  * A visible label for the select. Pressing it focuses the trigger, like a native select's label.
@@ -435,13 +440,13 @@ function SelectItemText(props: PartProps<"span", SelectItemTextState>) {
 function SelectSelectAll(props: PartProps<"div", SelectSelectAllState>) {
   const select = useSelect()
   select.instance.use(selectSelectAll)
-  // Read once, here: the thunk also runs from DOM event handlers, outside any
-  // reactive root, where Solid refuses to look up a context.
-  const group = useAround(selectPrimitive, "group")?.().id as string | undefined
+  // Looked up once, here: the thunk also runs from DOM event handlers, outside
+  // any reactive root, where Solid refuses to look up a context.
+  const group = useAround(selectPrimitive, "group")
   return usePart(
     select,
     "select-all",
-    () => ({ id: selectAllKey(group) }),
+    () => ({ id: selectAllKey(group?.().id as string | undefined) }),
     props,
     "div"
   )

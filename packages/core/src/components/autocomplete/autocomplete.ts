@@ -91,6 +91,16 @@ type AutocompleteDismissReason = Extract<
 >
 
 /**
+ * What `onValueChange` receives after the text.
+ * @stable
+ */
+type AutocompleteValueChangeDetails =
+  ChangeDetails<AutocompleteValueChangeReason> & {
+    /** The suggestion chosen, for `"item-press"`, so two with the same label can be told apart. */
+    item?: { value: string; label: string }
+  }
+
+/**
  * What `onSubmit` receives besides the text.
  * @stable
  */
@@ -156,6 +166,13 @@ function createAutocompleteController() {
     clear: (
       options?: AutocompleteChangeOptions<AutocompleteValueChangeReason>
     ) => boolean
+    /** The value of the highlighted suggestion, or null when none is. */
+    getHighlighted: () => string | null
+    /**
+     * Highlights the suggestion with this value in the open list, scrolled into view, or none with null.
+     * Returns false when the suggestions are closed, or no enabled suggestion has the value.
+     */
+    highlight: (value: string | null) => boolean
     /** Moves focus to the field. */
     focus: () => void
   }>()
@@ -181,7 +198,7 @@ type AutocompleteOptions = PortalProps & {
   /** Runs when the text wants to change: typing, choosing a suggestion, a Clear part, a form reset or a controller. `details.cancel()` keeps it as it was. */
   onValueChange?: (
     value: string,
-    details: ChangeDetails<AutocompleteValueChangeReason>
+    details: AutocompleteValueChangeDetails
   ) => void
   /** Whether the suggestions are open. Pass it to control them. */
   open?: boolean
@@ -518,6 +535,7 @@ export {
   type AutocompletePrimitive,
   type AutocompleteStatusState,
   type AutocompleteSubmitDetails,
+  type AutocompleteValueChangeDetails,
   type AutocompleteTriggerState,
   type AutocompleteValueChangeReason,
   createAutocompleteController,

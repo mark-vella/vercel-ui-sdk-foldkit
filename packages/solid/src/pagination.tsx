@@ -21,6 +21,7 @@ import {
 import {
   createParts,
   renderAs,
+  rootScope,
   usePart,
   usePrimitive,
   type PartProps,
@@ -60,7 +61,7 @@ function tagged(
  * A navigation landmark around the page links. Name it with `aria-label`.
  * @stable
  */
-function Pagination(
+const Pagination = /* @__PURE__ */ rootScope(function Pagination(
   props: PaginationOptions & PartProps<"nav", PaginationState>
 ) {
   const pagination = usePrimitive(paginationPrimitive, () => ({
@@ -73,6 +74,7 @@ function Pagination(
     siblings: props.siblings,
     boundaries: props.boundaries,
     getHref: props.getHref,
+    disabled: props.disabled,
     controller: props.controller,
     debug: props.debug,
   }))
@@ -87,6 +89,7 @@ function Pagination(
     "siblings",
     "boundaries",
     "getHref",
+    "disabled",
     "controller",
     "debug"
   )
@@ -99,7 +102,7 @@ function Pagination(
       {usePart(pagination, "root", undefined, rest, "nav")}
     </PaginationContext>
   )
-}
+})
 
 /**
  * The list of pages and steps. Its children can be a function of the state,

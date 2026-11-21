@@ -3,7 +3,6 @@ import {
   orientationOf,
   scrollToShow,
 } from "../../foundation/focus/collection"
-import { directionBetween } from "./tabs-direction"
 import type { TabsGeneric } from "./tabs-generic"
 import {
   bindFindable,
@@ -15,7 +14,11 @@ import {
   type ButtonElement,
 } from "../../foundation/platform/button"
 import { layoutBox } from "../../foundation/platform/layout"
-import { bindIndicator } from "../../foundation/selection/indicator"
+import { isRTL } from "../../foundation/platform/env"
+import {
+  bindIndicator,
+  directionBetween,
+} from "../../foundation/selection/indicator"
 import {
   itemIconPart,
   type ItemIconProps,
@@ -290,6 +293,10 @@ function tabsApiBody(
   let changed = false
   // The first check picks a default, which is not a change.
   let checked = false
+  // The default's tab can bind after the others, like inside Suspense, so the
+  // first tab stands in until it does, unless someone picks another.
+  let awaited = options().defaultValue ?? null
+  let standIn: string | null = null
   // Run after tabs come or go, which can move the selected tab without resizing it.
   const tabsChanged = new Set<() => void>()
 
@@ -324,12 +331,33 @@ function tabsApiBody(
     if (list.length) {
       const initial = !checked
       checked = true
-      const { value } = store.get()
-      if (!controlled() && !list.some((tab) => tab.key === value)) {
+      const has = (key: string | null) => list.some((tab) => tab.key === key)
+      let { value } = store.get()
+      if (controlled()) {
+        awaited = null
+      }
+      if (awaited !== null && has(awaited)) {
+        const from = value
+        value = awaited
+        awaited = standIn = null
+        if (from !== value) {
+          store.set({ value })
+        }
+      }
+      // With streaming, the default's tab can be in the server's markup while
+      // its boundary waits to hydrate. It keeps the selection the server showed.
+      const streamed =
+        awaited !== null &&
+        value === awaited &&
+        !!list[0].el.ownerDocument.getElementById(
+          `${id}-tab-${idPart(awaited)}`
+        )
+      if (!controlled() && !has(value) && !streamed) {
         const first = list.find(enabled)
         // The first pick is the default, so it calls nothing. A selected tab
         // that leaves the page later is a change.
         if (first && initial) {
+          standIn = awaited === null ? null : first.key
           store.set({ value: first.key })
         } else if (first) {
           change("value", first.key, { reason: "item-removed" })
@@ -352,12 +380,13 @@ function tabsApiBody(
     return !!tab && roving.tabIndex(state, { key, props: tab }) === "0"
   }
 
-  // Brings a tab selected without focus, like by a controller or the URL,
-  // into view inside a scrolling list. The page itself never scrolls.
+  // Brings the selected tab into view inside a scrolling list, focused too,
+  // since browsers don't scroll a half-hidden element they focus. The page
+  // itself never scrolls.
   function reveal(value: string | null) {
     const list = element("list")
     const tab = value === null ? undefined : element("tab", value)
-    if (!list || !tab || tab.contains(document.activeElement)) {
+    if (!list || !tab) {
       return
     }
     if (
@@ -367,12 +396,16 @@ function tabsApiBody(
       return
     }
     const rect = layoutBox(tab, list)
-    list.scrollLeft = scrollToShow(
-      list.scrollLeft,
+    // Right to left, scrollLeft runs from 0 at the right edge to negative, so
+    // the distances are measured from the right.
+    const rtl = isRTL(list)
+    const scrolled = scrollToShow(
+      rtl ? -list.scrollLeft : list.scrollLeft,
       list.clientWidth,
-      rect.left,
+      rtl ? list.clientWidth - rect.left - rect.width : rect.left,
       rect.width
     )
+    list.scrollLeft = rtl ? -scrolled : scrolled
     list.scrollTop = scrollToShow(
       list.scrollTop,
       list.clientHeight,
@@ -427,6 +460,9 @@ function tabsApiBody(
     }
     const from = previous
     previous = state.value
+    if (state.value !== standIn) {
+      awaited = null
+    }
     changed = true
     store.set(selecting({ ...state, value: from }, state.value))
     roving.check()
@@ -726,6 +762,12 @@ const tabsPrimitive = /* @__PURE__ */ definePrimitive({
                 return
               }
               value = store.get().value
+              // Ahead of the render, so styles that skip transitions while
+              // the direction is "none" animate the first move too.
+              el.setAttribute(
+                "data-activation-direction",
+                store.get().direction
+              )
               remeasure()
             })
             const offTabsChange = api.internal.onTabsChange(remeasure)

@@ -156,6 +156,23 @@ test.describe("focus", () => {
     await expect(trigger(page)).toBeFocused()
   })
 
+  test("an ancestor hears Escape already handled", async ({ page }) => {
+    await page.evaluate(() => {
+      document.body.addEventListener("keydown", (event) => {
+        ;(window as unknown as { __escapeSeen?: boolean }).__escapeSeen =
+          event.defaultPrevented
+      })
+    })
+    await openWithKeyboard(page)
+    await page.keyboard.press("Escape")
+    await expect(dialog(page)).toBeHidden()
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __escapeSeen?: boolean }).__escapeSeen
+      )
+    ).toBe(true)
+  })
+
   test("Escape after a click returns focus to the trigger", async ({
     page,
   }) => {
@@ -549,6 +566,22 @@ test.describe("positioning", () => {
     const anchor = (await trigger(page).boundingBox())!
     expect(popup.y).toBeGreaterThanOrEqual(anchor.y + anchor.height - 1)
     await expect(dialog(page)).toHaveAttribute("data-side", "bottom")
+  })
+
+  test("the popover sits on whole pixels beside a trigger that doesn't", async ({
+    page,
+  }) => {
+    await trigger(page).evaluate((el) => {
+      el.style.marginLeft = "10.3px"
+      el.style.marginTop = "0.4px"
+    })
+    await trigger(page).click()
+    await expect(dialog(page)).toBeVisible()
+    const { x, y } = await dialog(page).evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      return { x: box.x * devicePixelRatio, y: box.y * devicePixelRatio }
+    })
+    expect([x, y]).toEqual([Math.round(x), Math.round(y)])
   })
 
   test("the popover flips above the trigger when there is no room below", async ({
@@ -974,4 +1007,23 @@ test.describe("top layer", () => {
     await expect(dialog(page)).toBeHidden()
     await expect(trigger(page)).toBeFocused()
   })
+})
+
+test("inline content stays where it renders, and the page places it", async ({
+  page,
+  open,
+}) => {
+  await open("popover", { inline: "" })
+  await trigger(page).click()
+  await expect(dialog(page)).toBeVisible()
+  expect(
+    await dialog(page).evaluate((el) => ({
+      topLayer: el.matches(":popover-open"),
+      inFixture: !!el.parentElement?.closest(".fixture"),
+      left: el.style.left,
+    }))
+  ).toEqual({ topLayer: false, inFixture: true, left: "" })
+  await page.keyboard.press("Escape")
+  await expect(dialog(page)).toBeHidden()
+  await expect(trigger(page)).toBeFocused()
 })

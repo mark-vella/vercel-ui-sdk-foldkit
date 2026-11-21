@@ -157,6 +157,29 @@ describe("server rendering form controls", () => {
     expect(html).toContain(`for="${id}"`)
     expect(html).not.toContain('data-slot="field-error"')
   })
+
+  test.each([
+    [[true]],
+    [["valueMissing", true]],
+    [[true, true]],
+    [[undefined, true]],
+  ] as const)(
+    "errors shown on a server keep their own ids, and the first is described (%j)",
+    (matches) => {
+      const html = renderToString(() => (
+        <Field invalid>
+          <FieldLabel>Handle</FieldLabel>
+          <FieldControl />
+          {matches.map((match, index) => (
+            <FieldError match={match}>Error {index}</FieldError>
+          ))}
+        </Field>
+      ))
+      const { errors: ids, described } = errorIds(html)
+      expect(new Set(ids).size).toBe(ids.length)
+      expect(described).toContain(ids[0])
+    }
+  )
 })
 
 // Opening tags, and an attribute of one.
@@ -289,7 +312,7 @@ describe("server rendering a select", () => {
     expect(html).toContain('role="combobox"')
     expect(html).toContain('aria-expanded="false"')
     expect(html).toMatch(/data-slot="select-value"[^>]*>Pro</)
-    expect(html).toMatch(/<input[^>]*name="plan"[^>]*value="pro"/)
+    expect(html).toMatch(/<textarea[^>]*name="plan"[^>]*>pro<\/textarea>/)
     // The list isn't in the page while closed.
     expect(html).not.toContain('role="listbox"')
   })
@@ -302,7 +325,7 @@ describe("server rendering a select", () => {
     ))
     expect(html).toContain("data-placeholder")
     expect(html).toContain("Choose a plan")
-    expect(html).toMatch(/<input[^>]*required/)
+    expect(html).toMatch(/<textarea[^>]*required/)
   })
 
   test("several values render one hidden input each", () => {
@@ -350,4 +373,12 @@ describe("server rendering a select", () => {
     ))
     expect(html).toMatch(/data-slot="select-value"[^>]*>pro</)
   })
+})
+
+// The ids of the field's errors and of what its control's description names.
+const errorIds = (html: string) => ({
+  errors: [...html.matchAll(/<[^>]*data-slot="field-error"[^>]*>/g)].map(
+    ([tag]) => tag.match(/\sid="([^"]+)"/)![1]
+  ),
+  described: html.match(/<input[^>]*aria-describedby="([^"]+)"/)![1].split(" "),
 })

@@ -75,6 +75,16 @@ describe("number input", () => {
     expect(instance.get().value).toBe(9.3)
   })
 
+  test("the default small step has no floating point noise", () => {
+    const instance = numberInput({ id: "n", defaultValue: 1, step: 0.7 })
+    instance.api.internal.keydown({
+      key: "ArrowUp",
+      altKey: true,
+      preventDefault() {},
+    } as KeyboardEvent)
+    expect(instance.get().value).toBe(1.05)
+  })
+
   test("a disabled button is disabled on its own, even in a read-only field", () => {
     const instance = numberInput({ id: "n", defaultValue: 5 })
     expect(
@@ -131,6 +141,22 @@ describe("number input", () => {
       [7, "input-change"],
       [10, "input-commit"],
     ])
+  })
+
+  test("text shown with the step's decimals reads back, like a currency by name", () => {
+    const instance = numberInput({
+      id: "n",
+      defaultValue: 1.5,
+      step: 0.01,
+      locale: "ru",
+      format: { style: "currency", currency: "JPY", currencyDisplay: "name" },
+    })
+    const shown = attrs(instance.part("control")).value as string
+    instance.api.internal.type(shown)
+    instance.api.internal.commitText()
+    expect(instance.get().value).toBe(1.5)
+    instance.api.internal.type(shown.replace("1,5", "2,5"))
+    expect(instance.get().value).toBe(2.5)
   })
 
   test("a percent without a step keeps a typed percent and steps by one percent", () => {
@@ -205,6 +231,83 @@ describe("number input", () => {
       [6, "input-change"],
     ])
   })
+
+  test("a controlled value commits what Enter clamped it to, before its owner passes it back", () => {
+    const onValueCommit = vi.fn()
+    const options = {
+      id: "n",
+      value: 4,
+      min: 1,
+      max: 12,
+      locale: "en-US",
+      onValueCommit,
+    }
+    const instance = numberInput(options)
+    instance.api.internal.type("2")
+    instance.setOptions({ ...options, value: 2 })
+    instance.api.internal.type("20")
+    instance.api.internal.commitText()
+    instance.setOptions({ ...options, value: 12 })
+    instance.api.internal.type("0")
+    instance.api.internal.commitText()
+    expect(
+      onValueCommit.mock.calls.map(([value, details]) => [
+        value,
+        details.reason,
+      ])
+    ).toEqual([
+      [12, "input-commit"],
+      [1, "input-commit"],
+    ])
+  })
+
+  test("an uncontrolled value commits what onValueChange replaced it with", () => {
+    const onValueCommit = vi.fn()
+    const instance = numberInput({
+      id: "n",
+      defaultValue: 4,
+      min: 1,
+      max: 12,
+      locale: "en-US",
+      onValueChange: (value) => {
+        if (value === 12) {
+          instance.api.setValue(10)
+        }
+      },
+      onValueCommit,
+    })
+    instance.api.internal.type("20")
+    instance.api.internal.commitText()
+    expect(instance.api.getValue()).toBe(10)
+    expect(onValueCommit.mock.calls.map(([value]) => value)).toEqual([10])
+  })
+
+  test.each([
+    ["isn't a number", "-", 5],
+    ["is empty", "", 1],
+    ["is the value", "4", 5],
+  ])(
+    "a step keeps its value when onValueChange blurs the field and the text %s",
+    (_name, text, stepped) => {
+      const instance = numberInput({
+        id: "n",
+        defaultValue: 4,
+        min: -10,
+        locale: "en-US",
+        onValueChange: (_value, details) => {
+          if (details.reason === "step-key") {
+            instance.api.internal.commitText()
+          }
+        },
+      })
+      instance.api.internal.type(text)
+      instance.api.internal.keydown({
+        key: "ArrowUp",
+        preventDefault() {},
+      } as KeyboardEvent)
+      expect(instance.api.getValue()).toBe(stepped)
+    }
+  )
 
   test("a controller step leaves nothing for the next blur to commit", () => {
     const onValueCommit = vi.fn()

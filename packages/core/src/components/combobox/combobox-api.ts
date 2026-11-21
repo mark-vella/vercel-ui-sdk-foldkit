@@ -1,5 +1,6 @@
 // Combobox's state and API: opening and closing, the text and how it filters,
 // choosing and removing items, the create option, and what the form asks of it.
+import { afterBind } from "../../foundation/kernel/after-bind"
 import { type AsyncOptionsStatus } from "../../foundation/lists/async-options"
 import type {
   ComboboxChangeOptions,
@@ -16,6 +17,7 @@ import {
   restoreFocus,
   trackModality,
 } from "../../foundation/kernel/modality"
+import { type FieldName } from "../../foundation/lists/field-name"
 import { deriveOpen, type PopupOpener } from "../../foundation/popups/popup"
 import {
   createPopup,
@@ -27,6 +29,8 @@ import { dispatchChange, formInternals } from "../../foundation/forms/form"
 import {
   createFilteredListbox,
   flattenData,
+  highlightedValue,
+  highlightFromCode,
   itemKey,
   type ListData,
   type ListEntry,
@@ -63,6 +67,7 @@ import { log } from "../../foundation/kernel/change"
 import { watchers } from "../../foundation/kernel/watchers"
 import { elements } from "../../foundation/kernel/elements"
 import { deriveFromOptions } from "../../foundation/kernel/derive"
+import { keepsValueOnReset } from "../../foundation/forms/value"
 
 // The create option's key in the highlight. Never a real item's.
 const CREATE = "\u0000create"
@@ -78,6 +83,7 @@ type ComboboxState = PopupState & {
   status: AsyncOptionsStatus
   listed: boolean
   labeled: boolean
+  fieldName: FieldName
   // An input sits outside the content, so a trigger beside it can leave the tab order.
   inlineInput: boolean
   multiple: boolean
@@ -95,6 +101,8 @@ type ComboboxState = PopupState & {
   labels: number
   // Counts icons learned from items, so the value's icon shows once its item's icon is known.
   icons: number
+  // The page's language, read once the input binds, for a value's labels.
+  pageLocale: string | null
   // Counts items mounting, so parts that depend on the list update.
   mounts: number
   // The content has bound and its items have registered, so an empty list is really empty.
@@ -162,6 +170,7 @@ function initialComboboxState(
     status: options.status ?? "idle",
     listed: false,
     labeled: false,
+    fieldName: null,
     inlineInput: false,
     multiple: !!options.multiple,
     maxSelected: options.maxSelected,
@@ -176,6 +185,7 @@ function initialComboboxState(
     error: undefined,
     labels: 0,
     icons: 0,
+    pageLocale: null,
     mounts: 0,
     settled: false,
     presentation: "popover",
@@ -351,7 +361,7 @@ function comboboxApiBody(
         return
       }
       mountsQueued = true
-      queueMicrotask(() => {
+      afterBind(() => {
         mountsQueued = false
         store.set({ mounts: store.get().mounts + 1 })
       })
@@ -565,7 +575,7 @@ function comboboxApiBody(
     }: { reason?: ComboboxValueChangeReason; event?: Event } = {}
   ) {
     const state = store.get()
-    if (isDisabled(state) || (state.readOnly && reason !== "reset")) {
+    if (reason !== "reset" && (isDisabled(state) || state.readOnly)) {
       return false
     }
     selection.stopRestoring()
@@ -577,8 +587,8 @@ function comboboxApiBody(
   }
 
   // What `autoHighlight` highlights: the first match while there's text, an
-  // item over a create option, and with "always" the selected item or the
-  // first without text. Undefined when it highlights nothing of its own.
+  // item over a create option, and without text the selected item, or with
+  // "always" the first. Undefined when it highlights nothing of its own.
   function autoTarget() {
     const mode = options().autoHighlight
     const list = listbox
@@ -588,15 +598,16 @@ function comboboxApiBody(
     if (filterQuery()) {
       return mode ? ((items[0] ?? list[0])?.key ?? null) : undefined
     }
-    if (mode !== "always") {
+    if (mode !== "always" && mode !== "selected") {
       return undefined
     }
-    return (
-      (
-        items.find((entry) => selection.isSelected(entry.key, entry.value)) ??
-        items[0]
-      )?.key ?? null
+    const selected = items.find((entry) =>
+      selection.isSelected(entry.key, entry.value)
     )
+    if (mode === "selected") {
+      return selected?.key
+    }
+    return (selected ?? items[0])?.key ?? null
   }
 
   // After the text or the list changed. A highlight the user moved stays while
@@ -747,12 +758,22 @@ function comboboxApiBody(
   }
 
   // The user typed: the text filters, the list opens, and an emptied single combobox selects nothing.
-  function typed(text: string, event?: Event) {
+  // Text typed before the script ran, in an input that already lost focus,
+  // settles as a blur would instead of opening the list.
+  function typed(text: string, event?: Event, focused = true) {
     const state = store.get()
     if (!editable()) {
       return
     }
-    setQuery(text, { reason: "input-change", event, dirty: true })
+    const input = inputElement() as HTMLInputElement | undefined
+    if (
+      !setQuery(text, { reason: "input-change", event, dirty: true }) &&
+      input &&
+      input.value !== store.get().query
+    ) {
+      // Canceled: the input shows the text it had.
+      input.value = store.get().query
+    }
     const selected = selection.values()[0]
     if (
       !state.multiple &&
@@ -762,7 +783,9 @@ function comboboxApiBody(
     ) {
       clearedValue = { value: selected }
     }
-    if (!store.get().open) {
+    if (!focused) {
+      revertQuery("focus-out")
+    } else if (!store.get().open) {
       // Items that mount with the list get the first highlight once they have.
       if (options().autoHighlight && text) {
         pendingHighlight = "first"
@@ -845,10 +868,20 @@ function comboboxApiBody(
       settleHighlight()
       return changed
     },
+    getHighlighted: () => highlightedValue(listbox, store.get().highlighted),
+    highlight: (value: unknown) =>
+      store.get().open &&
+      highlightFromCode(
+        listbox,
+        value === null ? null : toKey(value),
+        store.get().highlighted
+      ),
     focus: () => inputElement()?.focus(),
     // Internal. Used by slots and adapters.
     internal: {
       options,
+      // Read by the agent bridge, which takes text that isn't an item only with it.
+      allowCustomValue: () => !!options().allowCustomValue,
       listbox,
       selection,
       hooks,
@@ -927,7 +960,11 @@ function comboboxApiBody(
         const target = pendingHighlight
         pendingHighlight = null
         if (!store.get().focusInList) {
-          if (options().autoHighlight === "always") {
+          const mode = options().autoHighlight
+          if (
+            mode === "always" ||
+            (mode === "selected" && autoTarget() !== undefined)
+          ) {
             settleHighlight(false)
           } else if (
             target === "first" &&
@@ -981,6 +1018,9 @@ function comboboxApiBody(
       // change: it's still the default.
       adoptValue: (value: unknown) => store.set({ value }),
       reset() {
+        if (keepsValueOnReset(options().value, options().defaultValue)) {
+          return
+        }
         const initial = store.get().initial
         setValue(initial, { reason: "reset" })
         const first = listOf(initial)[0]
@@ -1050,15 +1090,23 @@ function comboboxApiBody(
     })
   })
 
-  let listed = { items: store.get().items, mounts: store.get().mounts }
+  let listed = {
+    items: store.get().items,
+    mounts: store.get().mounts,
+    query: store.get().query,
+  }
   store.subscribe(() => {
-    const { items, mounts } = store.get()
-    if (items === listed.items && mounts === listed.mounts) {
+    const { items, mounts, query } = store.get()
+    if (
+      items === listed.items &&
+      mounts === listed.mounts &&
+      query === listed.query
+    ) {
       return
     }
-    listed = { items, mounts }
-    // After the options that brought the items are handed over, so the
-    // highlight isn't written beside them.
+    listed = { items, mounts, query }
+    // After the options that brought the items or a controlled query are
+    // handed over, so the highlight isn't written beside them.
     queueMicrotask(() => {
       if (store.get().open) {
         settleHighlight(false)

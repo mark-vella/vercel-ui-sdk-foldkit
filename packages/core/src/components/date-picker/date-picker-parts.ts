@@ -14,7 +14,9 @@ import {
   bindInternals,
   bindValueInput,
   setComponentValidity,
+  takeTypedText,
 } from "../../foundation/forms/form"
+import { pageLocale } from "../../foundation/text/locale"
 import {
   openerOf,
   popupContentAttrs,
@@ -76,7 +78,7 @@ function triggerLabel(state: State) {
 }
 
 const presetDisabled = (state: State, value: DatePickerValue) =>
-  !isPickable(state, normalizeValue(state.mode, value))
+  !isPickable(state, value)
 
 const datePickerSlots = (slot: SlotFactory<State, DatePickerApi>) => ({
   root: slot<{}, DatePickerState>({
@@ -189,6 +191,26 @@ const datePickerSlots = (slot: SlotFactory<State, DatePickerApi>) => ({
           invalidAt(state, indexOf(props)) ? invalidDateMessage : ""
         )
       }
+      takeTypedText(
+        input,
+        () => {
+          const state = store.get()
+          return [
+            textOf(state, indexOf(props)),
+            textOf({ ...state, pageLocale: null }, indexOf(props)),
+          ]
+        },
+        () => {
+          // The root reads the page's language after its parts bind, and the text parses in it.
+          if (store.get().pageLocale === null) {
+            store.set({ pageLocale: pageLocale(input) ?? null })
+          }
+          api.internal.setText(indexOf(props), input.value)
+          if (!input.matches(":focus")) {
+            api.internal.commit(indexOf(props))
+          }
+        }
+      )
       write()
       const unsubscribe = store.subscribe(write)
       return () => {

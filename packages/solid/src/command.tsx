@@ -14,7 +14,6 @@ import {
 import type { JSX } from "@solidjs/web"
 import {
   createContext,
-  createSignal,
   createUniqueId,
   For,
   merge,
@@ -27,7 +26,9 @@ import {
 import { useControllerEntry } from "./controller-target"
 import { markSegments, textToMark } from "./list-text"
 import {
+  createChildFlag,
   createParts,
+  rootScope,
   useAround,
   usePart,
   usePrimitive,
@@ -103,7 +104,9 @@ const optionKeys = [
  * A search field over an always-open list of commands. Renders a `div` around them.
  * @stable
  */
-function Command(props: CommandProps) {
+const Command = /* @__PURE__ */ rootScope(function Command(
+  props: CommandProps
+) {
   const command = usePrimitive(commandPrimitive, () => ({
     value: props.value,
     defaultValue: props.defaultValue,
@@ -129,7 +132,7 @@ function Command(props: CommandProps) {
   }))
   useControllerEntry(() => props.controller, command)
   // Written by a CommandList among the children, while the children render.
-  const [hasList, setHasList] = createSignal(false, { ownedWrite: true })
+  const [hasList, setHasList] = createChildFlag()
   const rest = merge(omit(props, ...optionKeys), {
     // The children are read once, inside the list registry, so a CommandList
     // among them finds it. A function of state renders on its own; otherwise
@@ -165,7 +168,7 @@ function Command(props: CommandProps) {
       {usePart(command, "root", undefined, rest, "div")}
     </CommandContext>
   )
-}
+})
 
 /**
  * The search field. It keeps focus while arrow keys move the highlight. Name it with `aria-label`.
@@ -203,8 +206,7 @@ function CommandItem(
   props: Omit<PartProps<"div", CommandItemState>, Clashing> & CommandItemProps
 ) {
   const generated = createUniqueId()
-  const group = useAround(commandPrimitive, "group")?.().id as
-    string | undefined
+  const group = useAround(commandPrimitive, "group")
   const inPage = useContext(PageContext)
   const data = useContext(DataContext)
   const key = () => props.value ?? generated
@@ -217,7 +219,7 @@ function CommandItem(
     page: props.page,
     index: props.index,
     onSelect: props.onSelect,
-    group,
+    group: group?.().id as string | undefined,
     inPage: inPage?.page,
     data,
   })

@@ -60,7 +60,7 @@ Import the parts and put them together:
 
 ## Forms
 
-An ordinary form can save a value and then close the popover. Focus starts on the first field and returns to the trigger when the task finishes. A form with `method="dialog"` closes on submission and returns its submit button's value; the [row editor](#triggers-outside-the-popover) shows that version.
+An ordinary form can save a value and then close the popover. Focus starts on the first field and returns to the trigger when the task finishes. A form with `method="dialog"` closes on submission and returns its submit button's value; the [row editor](#triggers-outside-the-popover) shows that version. Inside another form, pass `container` so the popover's form doesn't nest in it.
 
 <ComponentExample
   name="popover/form"
@@ -138,7 +138,7 @@ Use `initialFocus` to choose the first focused element, or `"none"` to leave foc
 
 ## Open on Hover
 
-`openOnHover` adds pointer opening while keeping click, keyboard, and touch activation. `delay` and `closeDelay` control the pause before opening and closing. You can cross the gap into the content and interact with it.
+`openOnHover` adds pointer opening while keeping click, keyboard, and touch activation. `delay` and `closeDelay` control the pause before opening and closing. You can cross the gap into the content and interact with it. Another popover or hover card opening on hover closes it, unless that one is inside it, so a row of hover triggers shows one at a time.
 
 <ComponentExample
   name="popover/hover"
@@ -209,6 +209,15 @@ Popovers render in place by default and use the browser's top layer. `container`
   <PopoverContent {container}>...</PopoverContent>
 </Popover>
 ```
+
+## In Place
+
+A popover opens above the page. Set `inline` on the content to render it where it is, inside its parent's layout and stacking, like a panel that opens out of a corner widget. Your CSS places it, so `side`, `align` and the offsets don't apply.
+
+<ComponentExample
+  name="popover/inline"
+  caption="Open Feedback. The panel opens above the button, inside the corner box."
+/>
 
 ## Custom Rendering
 

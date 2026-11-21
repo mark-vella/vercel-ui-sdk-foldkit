@@ -58,7 +58,8 @@ type BindDragOptions = {
  * own: a slider, a splitter, an item dragged to a new place. Uses pointer
  * capture, and listens on the document too, so the gesture keeps going
  * outside the element, outside the window, and when the element moves in the
- * document. Moves arrive at most once per frame. A release after the pointer
+ * document. With a `threshold`, the capture waits until the pointer passes
+ * it. Moves arrive at most once per frame. A release after the pointer
  * moved past `dragThreshold` swallows the click it sends, so a drag never
  * presses what it ends on, like a link. Returns a cleanup that ends it
  * without calling `onEnd`; call it when the component is destroyed.
@@ -80,6 +81,7 @@ function bindDrag(
   down: PointerEvent,
   options: BindDragOptions
 ) {
+  followed.add(down)
   const view = el.ownerDocument.defaultView ?? window
   const pointerId = down.pointerId
   let frame = 0
@@ -97,10 +99,17 @@ function bindDrag(
   let started = !options.threshold && !options.onStart
   let dragged = false
 
-  try {
-    el.setPointerCapture(pointerId)
-  } catch {
-    // Synthetic events have no active pointer to capture.
+  const capture = () => {
+    try {
+      el.setPointerCapture(pointerId)
+    } catch {
+      // Synthetic events have no active pointer to capture.
+    }
+  }
+  // A captured press sends its click to `el`, so with a threshold the capture
+  // waits for the drag: a press that lifts first clicks what was pressed, like a handle.
+  if (!options.threshold) {
+    capture()
   }
   // Lock is granted later, or refused, so each move checks.
   const locked = () => el.ownerDocument.pointerLockElement === el
@@ -134,6 +143,9 @@ function bindDrag(
       started = true
       if (options.onStart?.(event) === false) {
         return stop()
+      }
+      if (threshold) {
+        capture()
       }
       if (options.cancelOnEscape) {
         el.ownerDocument.addEventListener("keydown", onEscape, true)
@@ -224,6 +236,10 @@ function bindDrag(
 
   return stop
 }
+
+// The presses a drag follows, so a gesture around one, like a sheet's swipe, leaves it alone.
+const followed = new WeakSet<Event>()
+const isDragPress = (event: Event) => followed.has(event)
 
 // A mouse is always primary, and a synthetic event without a type says nothing.
 const isSecondary = (event: PointerEvent) =>
@@ -454,6 +470,7 @@ export {
   createDragSession,
   dragThreshold,
   isDrag,
+  isDragPress,
   type PointerSample,
   repeatWhileHeld,
   swallowNextClick,

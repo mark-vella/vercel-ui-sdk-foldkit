@@ -55,7 +55,9 @@ import {
 import { inSheetHeader, sheetHeader, SheetHeaderContext } from "./sheet-header"
 import {
   createParts,
+  ownChildren,
   providePrimitive,
+  rootScope,
   useAround,
   usePart,
   usePrimitive,
@@ -117,9 +119,10 @@ type ComboboxProps<
  * `multiple` makes the value a list.
  * @stable
  */
-function Combobox<T = string, Multiple extends boolean | undefined = false>(
-  props: ComboboxProps<T, Multiple>
-) {
+const Combobox = /* @__PURE__ */ rootScope(function Combobox<
+  T = string,
+  Multiple extends boolean | undefined = false,
+>(props: ComboboxProps<T, Multiple>) {
   const field = useFieldControl()
   const options = omit(props, "children", "container")
   const combobox = usePrimitive(comboboxPrimitive, () => ({
@@ -141,28 +144,31 @@ function Combobox<T = string, Multiple extends boolean | undefined = false>(
     }
   )
   const [header, setHeader] = createSignal<HTMLElement | null>(null)
-  // Written by a ComboboxContent among the children, while the children render.
-  const [hasContent, setHasContent] = createSignal(false, { ownedWrite: true })
   return (
     <ComboboxContext value={combobox}>
       <ContainerContext value={() => props.container}>
         <SheetHeaderContext value={[header, (el) => setHeader(el)]}>
-          {providePrimitive(combobox, () => (
-            <>
-              <OwnContentContext value={setHasContent}>
+          {providePrimitive(combobox, () => {
+            const [own, hasContent] = ownChildren((register) => (
+              <OwnContentContext value={register}>
                 {props.children}
               </OwnContentContext>
-              <Show when={props.items && !hasContent()}>
-                <ComboboxContent />
-              </Show>
-              {formInputs(combobox, () => props.multiple)}
-            </>
-          ))}
+            ))
+            return (
+              <>
+                {own()}
+                <Show when={props.items && !hasContent()}>
+                  <ComboboxContent />
+                </Show>
+                {formInputs(combobox, () => props.multiple)}
+              </>
+            )
+          })}
         </SheetHeaderContext>
       </ContainerContext>
     </ComboboxContext>
   )
-}
+})
 
 /**
  * A visible label for the input.
@@ -324,14 +330,13 @@ function ComboboxItemText(props: PartProps<"span", ComboboxItemTextState>) {
 function ComboboxSelectAll(props: PartProps<"div", ComboboxSelectAllState>) {
   const combobox = useCombobox()
   combobox.instance.use(comboboxSelectAll)
-  // Read once, here: the thunk also runs from DOM event handlers, outside any
-  // reactive root, where Solid refuses to look up a context.
-  const group = useAround(comboboxPrimitive, "group")?.().id as
-    string | undefined
+  // Looked up once, here: the thunk also runs from DOM event handlers, outside
+  // any reactive root, where Solid refuses to look up a context.
+  const group = useAround(comboboxPrimitive, "group")
   return usePart(
     combobox,
     "select-all",
-    () => ({ id: selectAllKey(group) }),
+    () => ({ id: selectAllKey(group?.().id as string | undefined) }),
     props,
     "div"
   )

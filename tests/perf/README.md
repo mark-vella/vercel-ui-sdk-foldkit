@@ -449,9 +449,9 @@ cd tests && PLAYGROUND_PORT=5310 ../scripts/test-slot.sh npx playwright test spe
 **Budget:**
 
 - No `compareDocumentPosition` calls.
-- At most 12 `getAttribute` calls.
+- At most 21 `getAttribute` calls.
 
-**Notes:** Web components read back the opened collapsible's parts, 11 at any size.
+**Notes:** Web components read back the opened collapsible's parts, 21 at any size: once as it opens, and again as its panel mounts and the trigger points at it.
 
 **Tests:**
 
@@ -785,6 +785,32 @@ cd tests && PLAYGROUND_PORT=5310 ../scripts/test-slot.sh npx playwright test spe
 
 ```bash
 cd tests && PLAYGROUND_PORT=5310 ../scripts/test-slot.sh npx playwright test specs/popup-open.counts --project react
+```
+
+<a id="drawer-open"></a>
+
+### drawer.open
+
+**Measures:** Style recalculations and layouts that cover a drawer's whole content while it opens, for a drawer with many lines.
+
+**Why:** Each one grows with the content. The drawer read its direction before styling its host and measured the host before the top layer took it, so it styled the content twice and laid it out twice, three times each on a phone.
+
+**Budget:**
+
+- `contentRestyles`: 1.
+- `contentLayouts`: 1.
+
+**Notes:** The content is styled once as it appears, and laid out once in the top layer.
+
+**Tests:**
+
+- `drawer.counts.spec.ts` › styles and lays out its content once
+- `drawer.counts.spec.ts` › styles and lays out its content once on a phone
+
+**Run:**
+
+```bash
+cd tests && PLAYGROUND_PORT=5310 ../scripts/test-slot.sh npx playwright test specs/drawer.counts --project react
 ```
 
 <a id="popup-reopen"></a>

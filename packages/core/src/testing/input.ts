@@ -4,6 +4,7 @@
 // layout, so Tab follows tab order here and parts have boxes (`mount.ts`).
 import { dragThreshold } from "../foundation/drag-and-drop/pointer"
 import { trustSent } from "../foundation/kernel/trusted"
+import { isRtl } from "./aria"
 
 // The events this file sends, which core treats as a person's.
 const sent = new WeakSet<Event>()
@@ -16,8 +17,18 @@ function markTrusted<E extends Event>(event: E) {
 const focusable =
   "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]:not([contenteditable=false])"
 
-// Waits for what a primitive schedules after an event: microtasks, a timer
-// and two frames, like a focus move that waits for the next frame.
+/**
+ * Waits for what a component schedules after rendering or an event: microtasks,
+ * a timer and two frames. A tooltip's name and focus moving into a menu that
+ * opened on a press both arrive this way. `mount`'s `view.settle()` is the same.
+ *
+ * @example
+ * await user.click(screen.getByRole("button", { name: "Options" }))
+ * await act(settle)
+ * await checkPattern(screen.getByRole("menu"), "menu")
+ *
+ * @experimental
+ */
 async function settle() {
   for (let i = 0; i < 3; i++) {
     await Promise.resolve()
@@ -176,6 +187,84 @@ const activates = (el: Element | null, key: string) =>
       (el instanceof HTMLButtonElement ||
         (el instanceof HTMLInputElement && /^(checkbox|radio)$/.test(el.type))))
 
+const rendered = (el: Element) => {
+  for (let at: Element | null = el; at; at = at.parentElement) {
+    if (getComputedStyle(at).display === "none") {
+      return false
+    }
+  }
+  return getComputedStyle(el).visibility !== "hidden" && !isHidden(el)
+}
+
+function changed(el: HTMLInputElement) {
+  el.dispatchEvent(
+    markTrusted(new Event("input", { bubbles: true, composed: true }))
+  )
+  el.dispatchEvent(markTrusted(new Event("change", { bubbles: true })))
+}
+
+// What a browser does for a key on a native range input or radio, which an
+// event sent from script never does.
+function nativeKey(el: HTMLInputElement, key: string) {
+  const inline = isRtl(el)
+    ? ["ArrowLeft", "ArrowRight"]
+    : ["ArrowRight", "ArrowLeft"]
+  if (el.type === "radio" && el.name) {
+    const by = [inline[0], "ArrowDown"].includes(key)
+      ? 1
+      : [inline[1], "ArrowUp"].includes(key)
+        ? -1
+        : 0
+    const group = [
+      ...(
+        el.getRootNode() as Document | ShadowRoot
+      ).querySelectorAll<HTMLInputElement>("input[type=radio]"),
+    ].filter(
+      (radio) =>
+        radio === el ||
+        (radio.name === el.name &&
+          radio.form === el.form &&
+          !radio.matches(":disabled") &&
+          rendered(radio))
+    )
+    const next = group.at((group.indexOf(el) + by) % group.length)
+    if (by && next && next !== el) {
+      next.focus()
+      keyClick(next)
+    }
+  } else if (el.type === "range") {
+    const min = Number.parseFloat(el.min) || 0
+    const max = el.max === "" ? 100 : Number.parseFloat(el.max)
+    const any = el.step.toLowerCase() === "any"
+    const step = any ? (max - min) / 100 : Number.parseFloat(el.step) || 1
+    const value = Number.parseFloat(el.value)
+    const page = Math.max(step, (max - min) / 10)
+    const top = any ? max : min + Math.floor((max - min) / step) * step
+    const next = [inline[0], "ArrowUp"].includes(key)
+      ? value + step
+      : [inline[1], "ArrowDown"].includes(key)
+        ? value - step
+        : (
+            {
+              PageUp: value + page,
+              PageDown: value - page,
+              Home: min,
+              End: max,
+            } as Record<string, number>
+          )[key]
+    if (next === undefined) {
+      return
+    }
+    const snapped = any ? next : min + Math.round((next - min) / step) * step
+    el.value = String(
+      Number.parseFloat(Math.min(top, Math.max(min, snapped)).toPrecision(12))
+    )
+    if (Number.parseFloat(el.value) !== value) {
+      changed(el)
+    }
+  }
+}
+
 /**
  * Presses keys one after another on the focused element, like `keys("Tab", "ArrowDown", "Enter")`.
  * Tab from outside `scope` goes into it.
@@ -191,6 +280,9 @@ async function keys(doc: Document, names: string[], scope?: Element) {
     const printable = init.key.length === 1 && !init.ctrlKey && !init.metaKey
     if (proceeds && printable && isEditable(target)) {
       insert(target, init.key)
+    }
+    if (proceeds && target instanceof HTMLInputElement) {
+      nativeKey(target, init.key)
     }
     if (proceeds && init.key === "Enter" && activates(target, "Enter")) {
       keyClick(target)

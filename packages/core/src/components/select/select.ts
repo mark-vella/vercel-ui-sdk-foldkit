@@ -3,6 +3,7 @@
 // primitive. State and the API live in select-api.ts, keys and pointer
 // presses in select-keyboard.ts, and parts and attributes in select-parts.ts,
 // on the listbox engine and the selection model Combobox shares.
+import type { ItemsOf } from "../../foundation/lists/listbox-value"
 import { type AsyncOptionsStatus } from "../../foundation/lists/async-options"
 import { type Modal, type PopupResult } from "../../foundation/popups/popup"
 import { pointerModalAttribute } from "../../foundation/popups/modal-attribute"
@@ -207,9 +208,9 @@ type SelectSingleOptions<T, Multiple> = {
    */
   multiple?: false
   /** The selected value. Pass it to control the select. `null` selects nothing. */
-  value?: T | null
+  value?: T | ItemsOf<T> | null
   /** The value selected at first, when uncontrolled. A form reset returns to it. */
-  defaultValue?: T | null
+  defaultValue?: T | ItemsOf<T> | null
   // TypeScript infers `T` from both sides of the union, so a multiple one's
   // state setter would make `T` a list here. `NoInfer` leaves `T` to the
   // value, the items and the multiple side's callback.
@@ -321,6 +322,11 @@ type SelectSharedOptions<T> = PortalProps & {
    */
   loop?: boolean
   /**
+   * Keeps focus on the trigger while the list is open, as on a native select: arrow keys, Home, End and typing move the highlight, and the trigger points at the highlighted item with `aria-activedescendant`. A search field in the list still takes focus.
+   * @defaultValue false
+   */
+  virtualFocus?: boolean
+  /**
    * `"pointer"`: an outside press only closes the list. `true`: also locks scroll and makes the rest of the page inert. `false`: outside presses reach what they hit.
    * @defaultValue "pointer", or true while it presents as a sheet
    */
@@ -368,7 +374,7 @@ type SelectTriggerProps = {
 type SelectValueProps = {
   /** What shows while nothing is selected. Overrides the select's `placeholder`. */
   placeholder?: string
-  /** With `multiple`, how many labels show before the rest are counted, as in "Apple, Banana and 2 more", joined the way the page's language joins lists. */
+  /** With `multiple`, how many labels show before the rest are counted, as in "Apple, Banana and 2 more", joined the way the page's language joins lists, or in English with the default `getMoreLabel`. */
   maxLabels?: number
   /**
    * The words for the labels past `maxLabels`.
@@ -409,7 +415,7 @@ type SelectContentProps = PositionProps &
      */
     alignItemWithTrigger?: boolean
     /**
-     * Whether the list stays in the page, hidden, while closed. For animation libraries that drive the exit from state.
+     * Whether the list stays in the page, hidden, while closed. Its content keeps its state between opens.
      * @defaultValue false
      */
     keepMounted?: boolean
@@ -620,6 +626,7 @@ const selectPrimitive = /* @__PURE__ */ definePrimitive({
     isItemEqualToValue: "value",
     onHighlight: "callback",
     loop: "boolean",
+    virtualFocus: "boolean",
     modal: pointerModalAttribute,
     presentation: "string",
     disabled: "boolean",

@@ -1,5 +1,6 @@
 // Select's state and API: opening and closing, choosing items, the value and
 // its labels, and what the form asks of it.
+import { afterBind } from "../../foundation/kernel/after-bind"
 import { type AsyncOptionsStatus } from "../../foundation/lists/async-options"
 import { modalityOf, trackModality } from "../../foundation/kernel/modality"
 import {
@@ -46,6 +47,7 @@ import { type ItemIcons } from "../../foundation/lists/item-icon"
 import { createValueSelection } from "../../foundation/lists/listbox-value"
 import { createChange } from "../../foundation/kernel/input-source"
 import { elements } from "../../foundation/kernel/elements"
+import { keepsValueOnReset } from "../../foundation/forms/value"
 
 type SelectState = PopupState & {
   value: unknown
@@ -72,12 +74,16 @@ type SelectState = PopupState & {
   labels: number
   // Counts icons learned from items, so the value's icon shows once its item's icon is known.
   icons: number
+  // The page's language, read once the trigger binds, for a value's labels.
+  pageLocale: string | null
   // The text in the search field, which filters the list while it's open.
   query: string
   // A search field is in the list, so typing filters and focus stays in the field.
   searchable: boolean
   // Real focus moved into the list for a touch screen reader, instead of staying in the search field.
   focusInList: boolean
+  // Focus stays on the trigger while the list is open, which points at the highlighted item.
+  virtualFocus: boolean
   status: AsyncOptionsStatus
   // Counts items mounting, so parts that depend on the list update.
   mounts: number
@@ -101,6 +107,11 @@ type Show = {
   focus?: InitialHighlight
   signal?: AbortSignal
 }
+
+// Focus stays outside the list, in the search field or on the trigger, while
+// arrows move the highlight. A touch screen reader gets real focus in the list.
+const virtual = (state: SelectState) =>
+  (state.searchable || state.virtualFocus) && !state.focusInList
 
 function initialSelectState(options: SelectOptions<any, any>): SelectState {
   const empty = () => (options.multiple ? [] : null)
@@ -133,9 +144,11 @@ function initialSelectState(options: SelectOptions<any, any>): SelectState {
     items: options.items,
     labels: 0,
     icons: 0,
+    pageLocale: null,
     query: options.query ?? options.defaultQuery ?? "",
     searchable: false,
     focusInList: false,
+    virtualFocus: !!options.virtualFocus,
     status: options.status ?? "idle",
     mounts: 0,
     settled: false,
@@ -151,6 +164,7 @@ function syncSelectState(options: SelectOptions<any, any>) {
     disabled: !!options.disabled,
     readOnly: !!options.readOnly,
     required: !!options.required,
+    virtualFocus: !!options.virtualFocus,
     name: options.name,
     form: options.form,
     autoComplete: options.autoComplete,
@@ -190,8 +204,9 @@ function selectApiBody(
     triggerElement()?.focus(options)
   const contentElement = () => popup.element() ?? element("content")
   const searchElement = () => element("input") as HTMLInputElement | undefined
-  // Focus stays in the search field while there is one, unless a touch screen reader opened the list.
-  const searching = () => store.get().searchable && !store.get().focusInList
+  // Focus stays in the search field while there is one, or on the trigger with
+  // `virtualFocus`, unless a touch screen reader opened the list.
+  const searching = () => virtual(store.get())
   // The text the list is filtered by: the search field's, while the list is in the page.
   const filterQuery = () => {
     const { searchable, mounted, query } = store.get()
@@ -241,7 +256,7 @@ function selectApiBody(
         return
       }
       mountsQueued = true
-      queueMicrotask(() => {
+      afterBind(() => {
         mountsQueued = false
         store.set({ mounts: store.get().mounts + 1 })
       })
@@ -303,7 +318,10 @@ function selectApiBody(
         }
         const el = element("content")
         if (el) {
-          return trackModality(el, modalityOf(openedBy))
+          // With `virtualFocus`, the list's keys reach the trigger.
+          return trackModality(el, modalityOf(openedBy), () =>
+            store.get().virtualFocus ? [triggerElement()] : []
+          )
         }
       },
       open(request, open) {
@@ -357,7 +375,11 @@ function selectApiBody(
       listbox.highlight(target.key, { focus: false })
     }
     if (searching()) {
-      return searchElement() ?? contentElement()
+      return (
+        searchElement() ??
+        (store.get().virtualFocus ? triggerElement() : undefined) ??
+        contentElement()
+      )
     }
     if (!target) {
       return contentElement()
@@ -401,7 +423,7 @@ function selectApiBody(
     }: { reason?: SelectValueChangeReason; event?: Event } = {}
   ) {
     const state = store.get()
-    if (isDisabled(state) || (state.readOnly && reason !== "reset")) {
+    if (reason !== "reset" && (isDisabled(state) || state.readOnly)) {
       return false
     }
     selection.stopRestoring()
@@ -597,7 +619,7 @@ function selectApiBody(
       isEmpty: (state: SelectState) =>
         (!!state.items || state.settled) && listbox.count() === 0,
       itemCount: () => listbox.count(),
-      // The id aria-activedescendant points at while focus stays in the search field.
+      // The id aria-activedescendant points at while focus stays in the search field or on the trigger.
       activeDescendant(state: SelectState) {
         const { highlighted } = state
         if (!state.open || state.focusInList || highlighted === null) {
@@ -633,6 +655,9 @@ function selectApiBody(
       // change: it's still the default.
       adoptValue: (value: unknown) => store.set({ value }),
       reset() {
+        if (keepsValueOnReset(options().value, options().defaultValue)) {
+          return
+        }
         setValue(store.get().initial, { reason: "reset" })
       },
       setFormDisabled(formDisabled: boolean) {
@@ -690,4 +715,5 @@ export {
   type SelectState,
   type Show,
   syncSelectState,
+  virtual,
 }

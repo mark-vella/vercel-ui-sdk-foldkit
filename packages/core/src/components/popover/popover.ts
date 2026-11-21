@@ -1,3 +1,4 @@
+import { dev, warn } from "#dev"
 import {
   ariaKeyshortcuts,
   initialApple,
@@ -237,10 +238,15 @@ type ContentProps = PositionProps &
      */
     finalFocus?: PopoverFinalFocus
     /**
-     * Whether the popover stays in the page, hidden, while closed. For animation libraries that drive the exit from state.
+     * Whether the popover stays in the page, hidden, while closed. Its content keeps its state between opens.
      * @defaultValue false
      */
     keepMounted?: boolean
+    /**
+     * Renders the popover where it is in the page instead of above it, inside its parent's layout and stacking, and leaves placing it to your CSS: `side`, `align` and the offsets don't apply.
+     * @defaultValue false
+     */
+    inline?: boolean
   }
 
 type ShortcutProps = {
@@ -426,6 +432,22 @@ const popoverPrimitive = /* @__PURE__ */ definePrimitive({
       // `"pointer"` modal, and presents as a popover or a sheet.
       content: slot<ContentProps, PopoverContentState>({
         ...content,
+        props: { ...content.props, inline: "boolean" },
+        bind(el, part) {
+          // Only a form inside nests. Other fields in a popover belong to the
+          // form around it, like any field in place.
+          if (
+            dev &&
+            el.querySelector("form") &&
+            el.parentElement?.closest("form")
+          ) {
+            warn(
+              "The content renders inside a form, which nests forms. Pass `container` to render it elsewhere.",
+              { component: "popover", id: part.id }
+            )
+          }
+          return content.bind!(el, part)
+        },
         state: (state) => ({
           open: state.open,
           modal: state.modal as PopoverContentState["modal"],

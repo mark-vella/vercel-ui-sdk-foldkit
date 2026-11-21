@@ -4,6 +4,7 @@
 // primitive. State and the API live in listbox-root-api.ts, keys and
 // presses in listbox-root-keyboard.ts, parts in listbox-root-parts.ts, and
 // the range math in listbox-range.ts.
+import type { ItemsOf } from "../../foundation/lists/listbox-value"
 import {
   type ItemIconProps,
   type ItemIconState,
@@ -81,6 +82,14 @@ function createListboxController<
      * Returns false when the change was canceled or nothing changed.
      */
     selectAll: (options?: ListboxChangeOptions) => boolean
+    /** The value of the highlighted option, or null when none is, like while focus is outside the list. */
+    getHighlighted: () => T | null
+    /**
+     * Highlights the option with this value, scrolled into view, or none with null. While focus is
+     * outside the list, the option takes the tab stop instead, so focus lands on it next.
+     * Returns false when no enabled option has the value.
+     */
+    highlight: (value: T | null) => boolean
     /** Moves focus into the list, onto the option that holds its tab stop. */
     focus: () => void
   }>()
@@ -122,9 +131,9 @@ type ListboxSingleOptions<T, Multiple> = {
    */
   multiple?: false
   /** The selected value. Pass it to control the listbox. `null` selects nothing. */
-  value?: T | null
+  value?: T | ItemsOf<T> | null
   /** The value selected at first, when uncontrolled. A form reset returns to it. */
-  defaultValue?: T | null
+  defaultValue?: T | ItemsOf<T> | null
   // TypeScript infers `T` from both sides of the union, so a multiple one's
   // state setter would make `T` a list here. `NoInfer` leaves `T` to the
   // value, the items and the multiple side's callback.
@@ -196,6 +205,11 @@ type ListboxSharedOptions<T> = {
    * @defaultValue true
    */
   loop?: boolean
+  /**
+   * Keeps focus on the list itself, which points at the highlighted option with `aria-activedescendant`, instead of moving focus onto the options.
+   * @defaultValue false
+   */
+  virtualFocus?: boolean
   /**
    * Whether the list scrolls the option keys move to into view, and the selected option when it first shows. Turn it off when something else scrolls the list, like `bindScrollPicker`.
    * @defaultValue true
@@ -317,6 +331,7 @@ const listboxPrimitive = /* @__PURE__ */ definePrimitive({
     deselectable: "boolean",
     orientation: "string",
     loop: "boolean",
+    virtualFocus: "boolean",
     keepInView: "boolean",
     items: "value",
     itemToValue: "value",

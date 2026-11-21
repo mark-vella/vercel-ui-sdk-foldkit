@@ -15,6 +15,7 @@ import { createPopup, popupState } from "../src/foundation/popups/create-popup"
 import { tooltipPreset } from "../src/foundation/popups/popup-hover-presets"
 import { popoverPreset } from "../src/foundation/popups/popup-presets"
 import { popupSlots } from "../src/foundation/popups/popup-slots"
+import { carousel } from "../src/components/carousel/carousel"
 import { dialog } from "../src/components/dialog/dialog"
 import { hoverCard } from "../src/components/hover-card/hover-card"
 import { popover } from "../src/components/popover/popover"
@@ -326,6 +327,24 @@ describe("a popup animating out", () => {
   })
 })
 
+describe("a modal dialog closed by a press on its backdrop", () => {
+  test("lets the next click through when the press's own click never comes", async () => {
+    const view = mount(dialog, { modal: true }, backdropMarkup)
+    mounts.push(view)
+    const trigger = view.part("trigger")!
+    await view.click(trigger)
+    const backdrop = view.part("backdrop")!
+    const press = { bubbles: true, cancelable: true, composed: true, button: 0 }
+    backdrop.dispatchEvent(new PointerEvent("pointerdown", press))
+    // The backdrop leaves as the release closes the dialog, so no click follows.
+    backdrop.dispatchEvent(new PointerEvent("pointerup", press))
+    expect(view.state.open).toBe(false)
+    trigger.focus()
+    await view.keys("Space")
+    expect(view.state.open).toBe(true)
+  })
+})
+
 describe("a popover on the popover preset", () => {
   test("a modal one passes the dialog pattern", async () => {
     const view = sharing({ modal: true })
@@ -426,6 +445,23 @@ describe("a popover on the popover preset", () => {
     await vi.waitFor(() => expect(view.state.open).toBe(true))
     await view.click(view.part("trigger")!)
     expect(view.state.open).toBe(true)
+  })
+
+  test("one the pointer opened closes when another opens by hover, unless that one is inside it", async () => {
+    const first = sharing({ openOnHover: true })
+    const second = sharing({ openOnHover: true })
+    const nested = sharing({ openOnHover: true })
+    await first.hover(first.part("trigger")!)
+    await vi.waitFor(() => expect(first.state.open).toBe(true))
+    first.part("content")!.append(nested.root)
+    await nested.hover(nested.part("trigger")!)
+    await vi.waitFor(() => expect(nested.state.open).toBe(true))
+    expect(first.state.open).toBe(true)
+    await second.hover(second.part("trigger")!)
+    await vi.waitFor(() => expect(second.state.open).toBe(true))
+    expect(first.state.open).toBe(false)
+    expect(nested.state.open).toBe(false)
+    expect(first.reasons).toEqual(["trigger-hover", "trigger-hover"])
   })
 
   test("renders on the server from state alone", () => {
@@ -708,6 +744,36 @@ describe("our popups on the kit", () => {
     instance.destroy()
   })
 
+  test("Dialog opened by its trigger's shortcut in a field returns focus to the field", async () => {
+    const view = mount(
+      dialog,
+      {},
+      `<div><trigger id="open" shortcut="ctrl+j">Open</trigger><input aria-label="Name"><content><button>Done</button></content></div>`
+    )
+    mounts.push(view)
+    const field = document.querySelector("input")!
+    field.focus()
+    await view.keys("Control+j")
+    expect(view.state.open).toBe(true)
+    await view.keys("Escape")
+    expect(view.state.open).toBe(false)
+    expect(document.activeElement).toBe(field)
+  })
+
+  test("Dialog opened from its trigger with the keyboard returns focus to the trigger", async () => {
+    const view = mount(
+      dialog,
+      {},
+      `<div><trigger id="open" shortcut="ctrl+j">Open</trigger><input aria-label="Name"><content><button>Done</button></content></div>`
+    )
+    mounts.push(view)
+    const trigger = view.part("trigger", "open")!
+    trigger.focus()
+    await view.keys("Control+j")
+    await view.keys("Escape")
+    expect(document.activeElement).toBe(trigger)
+  })
+
   test("Dialog opened from a popover whose trigger is then removed returns focus past that trigger", async () => {
     const menu = popover({ id: "p" })
     const confirm = dialog({ id: "d" })
@@ -752,6 +818,51 @@ describe("our popups on the kit", () => {
     }
     confirm.destroy()
     menu.destroy()
+  })
+
+  test("Popover opened from a contenteditable returns focus with the caret where it was", async () => {
+    const view = mount(
+      popover,
+      {},
+      `<div><div contenteditable="true">Hello world</div><trigger>Link</trigger><content><input aria-label="URL"></content></div>`
+    )
+    mounts.push(view)
+    const editor = document.querySelector<HTMLElement>("[contenteditable]")!
+    Object.defineProperty(editor, "isContentEditable", { value: true })
+    editor.tabIndex = 0
+    editor.focus()
+    const text = editor.firstChild!
+    document.getSelection()!.setBaseAndExtent(text, 11, text, 6)
+    view.api.open()
+    await view.settle()
+    document.getSelection()!.collapse(document.body, 0)
+    await view.keys("Escape")
+    expect(document.activeElement).toBe(editor)
+    expect(document.getSelection()!.anchorNode).toBe(text)
+    expect(document.getSelection()!.anchorOffset).toBe(11)
+    expect(document.getSelection()!.focusOffset).toBe(6)
+  })
+
+  test("Popover opened from a contenteditable keeps a caret the app placed in it while open", async () => {
+    const view = mount(
+      popover,
+      {},
+      `<div><div contenteditable="true">Hello world</div><trigger>Link</trigger><content><input aria-label="URL"></content></div>`
+    )
+    mounts.push(view)
+    const editor = document.querySelector<HTMLElement>("[contenteditable]")!
+    Object.defineProperty(editor, "isContentEditable", { value: true })
+    editor.tabIndex = 0
+    editor.focus()
+    document.getSelection()!.collapse(editor.firstChild!, 11)
+    view.api.open()
+    await view.settle()
+    const link = editor.appendChild(document.createTextNode(" link"))
+    document.getSelection()!.collapse(link, 5)
+    await view.keys("Escape")
+    expect(document.activeElement).toBe(editor)
+    expect(document.getSelection()!.anchorNode).toBe(link)
+    expect(document.getSelection()!.anchorOffset).toBe(5)
   })
 
   test("Popover opened from code after the trigger that opened it last is gone returns focus to its other trigger", async () => {
@@ -958,4 +1069,24 @@ describe("a shown popup's modal effects", () => {
       expect(inert(content)).toBe(false)
     }
   )
+
+  test("a modal makes a carousel's slides inert, and leaves a status region live", async () => {
+    const photos = mount(
+      carousel,
+      {},
+      `<div><viewport><content><item>One</item><item>Two</item></content></viewport></div>`
+    )
+    const status = document.body.appendChild(document.createElement("div"))
+    status.setAttribute("role", "status")
+    const view = mount(dialog, { defaultOpen: true }, shareMarkup)
+    mounts.push(photos, view)
+    await frame()
+    const inert = (node: HTMLElement | null): boolean =>
+      !!node && (node.inert || inert(node.parentElement))
+    const slides = photos.part("content")!
+    expect(slides.getAttribute("aria-live")).toBe("polite")
+    expect(inert(slides)).toBe(true)
+    expect(inert(photos.part("viewport")!)).toBe(true)
+    expect(inert(status)).toBe(false)
+  })
 })

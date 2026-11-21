@@ -148,13 +148,18 @@ const rangeRules = (state: State) => ({
   allowUnavailable: state.allowUnavailable,
   isUnavailable: (date: ISODate) => unavailableDate(state, date),
 })
-// Whether people could pick a value now: the calendar isn't disabled or read-only, no date is blocked, and the rules allow a range.
-function isPickable(state: State, value: CalendarValue) {
+// Whether people could pick a value now: the calendar isn't disabled or read-only, the value fits the mode, no date is blocked, and the rules allow a range.
+function isPickable(state: State, value: unknown) {
   if (isDisabled(state) || state.readOnly) {
     return false
   }
-  const dates = selectedDates(value)
-  if (dates.some((date) => blockedDate(state, date))) {
+  const dates = selectedDates(normalizeValue(state.mode, value))
+  if (
+    [value]
+      .flat()
+      .some((date) => date != null && !dates.includes(date as ISODate)) ||
+    dates.some((date) => blockedDate(state, date))
+  ) {
     return false
   }
   return (
@@ -287,7 +292,10 @@ function buildSelectState(
       const month = `${year}-${String(value).padStart(2, "0")}`
       return {
         value,
-        label: months ? names[index] : format.format(Date.UTC(value, 0, 1)),
+        // `setUTCFullYear` keeps years below 100 as they are, which `Date.UTC` doesn't.
+        label: months
+          ? names[index]
+          : format.format(new Date(0).setUTCFullYear(value, 0, 1)),
         disabled:
           months && ((!!first && month < first) || (!!last && month > last)),
       }
@@ -418,9 +426,12 @@ function calendarApi<
     key: "focused",
     // Unavailable dates stay focusable, as the date picker pattern asks; they just can't be picked.
     disabled: (day) => blockedDate(store.get(), day.key),
-    // Days of the months around a grid show it, but focus moves through each grid's own.
+    // Days of the months around a grid show it, but focus moves through each
+    // grid's own. Days past min and max can't take focus at all.
     focusable: (day) =>
-      !isDisabled(store.get()) && !isOutside(store.get(), day.props),
+      !isDisabled(store.get()) &&
+      !isOutside(store.get(), day.props) &&
+      !outOfBounds(store.get(), day.key),
     preferred: (day) => day.key === preferredDate(store.get()),
     claims: (state, day) =>
       !isOutside(state, day.props) && day.key === preferredDate(state),
@@ -591,9 +602,7 @@ function calendarApi<
         reason = "imperative",
         event,
       }: CalendarChangeOptions<ValueChangeReason> = {}
-    ) =>
-      isPickable(store.get(), normalizeValue(store.get().mode, value)) &&
-      setValue(value, reason, event),
+    ) => isPickable(store.get(), value) && setValue(value, reason, event),
     getMonth: () => store.get().month,
     setMonth: (
       month: ISOMonth,
@@ -647,6 +656,7 @@ function calendarApi<
         if (
           el &&
           !isOutside(state, props) &&
+          !outOfBounds(state, props.value) &&
           el.ownerDocument.activeElement !== el &&
           // Only the refused press's own click counts clicks; a script's click() on that day still focuses it.
           (refused !== props.value ||
@@ -714,11 +724,10 @@ function calendarApi<
         pointer = event
         refused = null
       },
-      // A press on another month's day past min or max changes nothing, so the
-      // focused day keeps focus. That cell has no tabindex, and the page would blur it.
+      // A press on a day past min or max changes nothing, so the focused day
+      // keeps focus. That cell has no tabindex, and the page would blur it.
       mousedown(event: MouseEvent, props: CalendarDayProps) {
-        const state = store.get()
-        if (isOutside(state, props) && outOfBounds(state, props.value)) {
+        if (outOfBounds(store.get(), props.value)) {
           event.preventDefault()
         }
       },
@@ -921,7 +930,7 @@ function calendarSlots<
         const range = shownRange(state)
         return {
           tabindex:
-            isDisabled(state) || day.outside
+            isDisabled(state) || day.outside || outOfBounds(state, props.value)
               ? undefined
               : api.internal.roving.tabIndex(state, part),
           "aria-label": formatDate(props.value, localeOf(state)),

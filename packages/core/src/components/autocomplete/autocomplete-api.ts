@@ -27,8 +27,12 @@ import {
 import { comboboxPreset } from "../../foundation/popups/popup-presets"
 import { normalize } from "../../foundation/text/typeahead"
 import { submitImplicitly } from "../../foundation/forms/form"
-import { afterReset } from "../../foundation/forms/value"
-import { type Listbox } from "../../foundation/lists/listbox"
+import { afterReset, keepsValueOnReset } from "../../foundation/forms/value"
+import {
+  highlightedValue,
+  highlightFromCode,
+  type Listbox,
+} from "../../foundation/lists/listbox"
 import { noListing } from "../../foundation/lists/listbox-listing"
 import { isDisabled } from "../../foundation/lists/listbox-parts"
 import { listKeyDown } from "../../foundation/lists/listbox-keyboard"
@@ -79,6 +83,7 @@ function initialAutocompleteState(
     status: options.status ?? "idle",
     listed: false,
     labeled: false,
+    fieldName: null,
     inline: !!options.inlineComplete,
     disabled: !!options.disabled,
     formDisabled: false,
@@ -257,7 +262,15 @@ function autocompleteApiBody(
   function setValue(
     value: string,
     reason: AutocompleteValueChangeReason,
-    { event, query = value }: { event?: Event; query?: string } = {}
+    {
+      event,
+      query = value,
+      item,
+    }: {
+      event?: Event
+      query?: string
+      item?: { value: string; label: string }
+    } = {}
   ) {
     const state = store.get()
     if ((isDisabled(state) || state.readOnly) && reason !== "reset") {
@@ -265,7 +278,10 @@ function autocompleteApiBody(
     }
     requested = value
     core.cause(reason, event)
-    if (value === state.value || change("value", value, { reason, event })) {
+    if (
+      value === state.value ||
+      change("value", value, { reason, event, ...(item && { item }) })
+    ) {
       // A value that `onValueChange` set in its place stored its own query.
       if (requested === value) {
         store.set({ query })
@@ -283,16 +299,16 @@ function autocompleteApiBody(
   // The user typed. The text filters, the suggestions open, and with
   // `inlineComplete` an insertion at the end completes the first match,
   // keeping the case the user typed, with the rest selected.
-  function typed(input: HTMLInputElement, event: Event) {
+  function typed(input: HTMLInputElement, event?: Event) {
     if (!editable()) {
       return
     }
     const text = input.value
-    const insertion = event as InputEvent
+    const insertion = event as InputEvent | undefined
     const completing =
       completes() &&
-      !insertion.isComposing &&
-      !!insertion.inputType?.startsWith("insert") &&
+      !insertion?.isComposing &&
+      !!insertion?.inputType?.startsWith("insert") &&
       insertion.inputType !== "insertReplacementText" &&
       input.selectionEnd === text.length
     const match = completing ? completionFor(text, core.listbox) : undefined
@@ -304,7 +320,8 @@ function autocompleteApiBody(
       input.value = completed
       input.setSelectionRange(text.length, completed.length)
     }
-    if (!store.get().open) {
+    // Text typed before the script ran opens the list only while it has focus.
+    if (!store.get().open && (event || input.matches(":focus"))) {
       if (text) {
         pendingHighlight = "first"
       }
@@ -345,7 +362,10 @@ function autocompleteApiBody(
     if (!entry || core.listbox.disabled(entry) || !editable()) {
       return false
     }
-    setValue(entry.label, "item-press", { event })
+    setValue(entry.label, "item-press", {
+      event,
+      item: { value: entry.key, label: entry.label },
+    })
     const input = inputElement()
     if (input && input.value !== store.get().value) {
       input.value = store.get().value
@@ -448,7 +468,10 @@ function autocompleteApiBody(
       el.ownerDocument,
       "reset",
       (event) => {
-        if (event.target !== el.form) {
+        if (
+          event.target !== el.form ||
+          keepsValueOnReset(options().value, options().defaultValue)
+        ) {
           return
         }
         afterReset(event, () => {
@@ -483,6 +506,15 @@ function autocompleteApiBody(
       event,
     }: AutocompleteChangeOptions<AutocompleteValueChangeReason> = {}) =>
       store.get().value !== "" && setValue("", reason, { event }),
+    getHighlighted: () =>
+      highlightedValue(core.listbox, store.get().highlighted) as string | null,
+    highlight: (value: string | null) =>
+      store.get().open &&
+      highlightFromCode(
+        core.listbox,
+        value === null ? null : String(value),
+        store.get().highlighted
+      ),
     focus: () => inputElement()?.focus(),
     // Internal. Used by slots and adapters.
     internal: {

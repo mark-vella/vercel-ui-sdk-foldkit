@@ -285,15 +285,40 @@ function componentLabel(parts: Bound[]) {
     return shown
   }
   // Then any part's own name, keyless first, so an accordion isn't named by
-  // its first item, but a slider is by its one thumb.
+  // its first item, but a slider is by its one thumb. Next, a shown part alone
+  // in its slot with a key of its own, which the web adapter gives every part.
   const keys = new Set(parts.map((part) => part.key).filter(Boolean))
-  for (const part of parts) {
-    const name = (!part.key || keys.size === 1) && accessibleName(part.el)
+  const keyed = keys.size === 1 ? parts.filter((part) => part.key) : []
+  const sole = parts.filter(
+    (part) =>
+      part.key &&
+      !part.slot.startsWith("group") &&
+      !part.el.closest("[hidden]") &&
+      parts.every(
+        (other) =>
+          other === part || (other.slot !== part.slot && other.key !== part.key)
+      )
+  )
+  for (const part of [
+    ...parts.filter((part) => !part.key),
+    ...sole,
+    ...keyed,
+  ]) {
+    const name = accessibleName(part.el)
     if (name) {
       return name
     }
   }
 }
+
+// A table's header row holds column titles, not a record.
+const headerRow = (row: Element) =>
+  !!row.closest("thead") ||
+  (row.children.length > 0 &&
+    [...row.children].every(
+      (cell) =>
+        cell.localName === "th" || cell.getAttribute("role") === "columnheader"
+    ))
 
 // Text in the component's row that isn't the component's own, its parts' or
 // its label's, like the name beside a member's menu, so an agent knows which
@@ -304,7 +329,7 @@ function rowOf(parts: Bound[]) {
     parts[0]
   )?.el
   const row = el?.closest("li, tr, [role=row], [role=listitem]")
-  if (!row || parts.some((part) => part.el.contains(row))) {
+  if (!row || headerRow(row) || parts.some((part) => part.el.contains(row))) {
     return
   }
   const own = parts.flatMap(({ el }) => [

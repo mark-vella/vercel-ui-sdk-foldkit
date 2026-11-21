@@ -30,7 +30,7 @@ Tabs
 └── TabsPanel
 ```
 
-Give each tab and its panel the same unique `value`. Give the list an accessible name. Set `defaultValue` to choose the initial tab; otherwise, the first enabled tab is selected.
+Give each tab and its panel the same unique `value`. Give the list an accessible name. Set `defaultValue` to choose the initial tab; otherwise, the first enabled tab is selected. On the server, panels that render before the list don't know that tab yet, so a layout with the panels first, like a bottom tab bar, needs `defaultValue` or `bind:value` to render its panel before hydration.
 
 ## Usage
 
@@ -252,7 +252,7 @@ When each tab is a route, render [links](#links) and derive the controlled value
 
 ## Scroll into View
 
-If the list scrolls, selecting a tab through a controller or the URL scrolls it into view inside that list. Pointer and arrow-key selection focus the tab, so the browser reveals it as part of focusing it.
+If the list scrolls, selecting a tab scrolls it into view inside that list, whether you click it, reach it with an arrow key, or select it through a controller or the URL.
 
 ## Custom Rendering
 

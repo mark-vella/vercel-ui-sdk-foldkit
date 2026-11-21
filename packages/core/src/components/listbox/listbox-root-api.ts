@@ -6,6 +6,8 @@ import { dispatchChange, formInternals } from "../../foundation/forms/form"
 import { createItemIcons } from "../../foundation/lists/item-icon"
 import {
   createListboxEngine,
+  highlightable,
+  highlightFromCode,
   itemKey,
   revealInList,
   type ListData,
@@ -24,6 +26,7 @@ import type { PrimitiveContext } from "../../foundation/kernel/primitive-types"
 import { createValueSelection } from "../../foundation/lists/listbox-value"
 import { orientationOf } from "../../foundation/focus/collection"
 import { createChange } from "../../foundation/kernel/input-source"
+import { keepsValueOnReset } from "../../foundation/forms/value"
 
 type ListboxStore = {
   value: unknown
@@ -38,6 +41,8 @@ type ListboxStore = {
   deselectable: boolean
   orientation: "horizontal" | "vertical"
   keepInView: boolean
+  // Focus stays on the list, which points at the highlighted option.
+  virtualFocus: boolean
   disabled: boolean
   formDisabled: boolean
   readOnly: boolean
@@ -82,6 +87,7 @@ function syncListboxStore(options: ListboxOptions<any, any>) {
     deselectable: !!options.deselectable,
     orientation: orientationOf(options.orientation, "vertical"),
     keepInView: options.keepInView ?? true,
+    virtualFocus: !!options.virtualFocus,
     disabled: !!options.disabled,
     readOnly: !!options.readOnly,
     required: !!options.required,
@@ -123,7 +129,7 @@ function listboxApiBody(
   const listbox = createListboxEngine(
     {
       store,
-      focus: "real",
+      focus: () => (store.get().virtualFocus ? "virtual" : "real"),
       items: () => store.get().items,
       toKey,
       filter: () => undefined,
@@ -226,7 +232,7 @@ function listboxApiBody(
 
   function setValue(value: unknown, { reason, event }: Change) {
     const state = store.get()
-    if (isDisabled(state) || (state.readOnly && reason !== "reset")) {
+    if (reason !== "reset" && (isDisabled(state) || state.readOnly)) {
       return false
     }
     selection.stopRestoring()
@@ -293,16 +299,49 @@ function listboxApiBody(
   }
 
   // The list itself got focus, like from a press on its padding, a Field
-  // label, or an option that left the page. It hands focus to the tab stop.
+  // label, or an option that left the page. It hands focus to the tab stop,
+  // or with `virtualFocus` keeps it and highlights the tab stop.
   function focusStop() {
     focusInside = true
-    const { stop } = store.get()
+    const { stop, virtualFocus, highlighted } = store.get()
     const key = stop ?? stopKey()
+    if (virtualFocus) {
+      const root = rootElement()
+      if (root && root.ownerDocument.activeElement !== root) {
+        root.focus({ preventScroll: true })
+      }
+      if (key !== null && highlighted === null) {
+        focused(key)
+      }
+      return
+    }
     const el = key === null ? undefined : listbox.element(key)
     if (el?.isConnected) {
       el.focus({ preventScroll: true })
     }
   }
+
+  // A press or the pointer moves the highlight while focus stays on the list.
+  function highlightVirtually(key: string, event?: Event) {
+    const entry = listbox.find(key)
+    if (entry && !listbox.disabled(entry)) {
+      focusInside = true
+      listbox.highlight(key, { event })
+    }
+  }
+
+  // With `virtualFocus`, the option highlighted last holds the tab stop, as
+  // the one focused last does without it.
+  store.subscribe(() => {
+    const { virtualFocus, highlighted, stop } = store.get()
+    if (!virtualFocus || highlighted === null || highlighted === remembered) {
+      return
+    }
+    remembered = highlighted
+    if (stop !== highlighted) {
+      store.set({ stop: highlighted })
+    }
+  })
 
   // Focus left the list. An option that left the page, or moved within it,
   // takes focus with it, which isn't leaving: the engine gives focus back once
@@ -377,6 +416,26 @@ function listboxApiBody(
         setKeys([...selection.keys(), ...missing], { reason, event })
       )
     },
+    getHighlighted() {
+      const { highlighted } = store.get()
+      return highlighted === null
+        ? null
+        : (listbox.valueOf(highlighted) ?? null)
+    },
+    highlight(value: unknown) {
+      const key = value === null ? null : toKey(value)
+      const root = rootElement()
+      if (root?.contains(root.ownerDocument.activeElement)) {
+        return highlightFromCode(listbox, key, store.get().highlighted)
+      }
+      const entry = key === null ? undefined : highlightable(listbox, key)
+      if (!entry) {
+        return false
+      }
+      remembered = entry.key
+      store.set({ stop: entry.key })
+      return true
+    },
     focus: focusStop,
     // Internal. Used by slots and adapters.
     internal: {
@@ -388,6 +447,7 @@ function listboxApiBody(
       claim: createClaim(),
       focused,
       focusStop,
+      highlightVirtually,
       blurred,
       onKeyDown: keyboard.onKeyDown,
       press: keyboard.press,
@@ -401,6 +461,9 @@ function listboxApiBody(
       // change: it's still the default.
       adoptValue: (value: unknown) => store.set({ value }),
       reset() {
+        if (keepsValueOnReset(options().value, options().defaultValue)) {
+          return
+        }
         setValue(store.get().initial, { reason: "reset" })
       },
       // The browser restores a disabled or read-only control too, as a native one.
